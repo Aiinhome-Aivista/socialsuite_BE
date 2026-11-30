@@ -17,7 +17,6 @@ SUPPORTED_PLATFORMS = [
     "x",
     "youtube",
     "pinterest",
-    "google_analytics",
     "google_auth",
 ]
 
