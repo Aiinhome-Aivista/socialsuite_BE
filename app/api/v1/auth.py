@@ -7,11 +7,23 @@ from app.core.security import hash_password, verify_password, create_access_toke
 from app.core.deps import get_current_user
 from app.schemas.api import RegisterIn, LoginIn, TokenOut, GoogleLoginIn
 from app.config import settings
+from app.services.platform_config import get_platform_config
 
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+@router.get("/public-config")
+def get_public_auth_config(db: Session = Depends(get_db)):
+    """Returns public configuration such as google_client_id for frontend OAuth buttons."""
+    g_cfg = get_platform_config("google_auth", db=db)
+    client_id = g_cfg.get("client_id") or settings.GOOGLE_CLIENT_ID or ""
+    return {
+        "google_client_id": client_id,
+        "is_google_auth_enabled": bool(client_id),
+    }
 
 
 @router.post("/register", response_model=TokenOut)
@@ -47,11 +59,13 @@ def login(payload: LoginIn, db: Session = Depends(get_db)):
 
 @router.post("/google", response_model=TokenOut)
 def google_login(payload: GoogleLoginIn, db: Session = Depends(get_db)):
+    g_cfg = get_platform_config("google_auth", db=db)
+    client_id = g_cfg.get("client_id") or settings.GOOGLE_CLIENT_ID
     try:
         idinfo = id_token.verify_oauth2_token(
             payload.credential, 
             google_requests.Request(), 
-            settings.GOOGLE_CLIENT_ID,
+            client_id if client_id else None,
             clock_skew_in_seconds=10
         )
     except Exception as e:

@@ -18,10 +18,10 @@ from urllib.parse import urlencode
 import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential
 
-from app.config import settings
 from app.services.connectors.base import (
     BaseConnector, TokenBundle, RemoteAccount, MetricsBundle,
 )
+from app.services.platform_config import get_platform_config
 
 AUTH = "https://twitter.com/i/oauth2/authorize"
 TOKEN = "https://api.twitter.com/2/oauth2/token"
@@ -32,15 +32,16 @@ class XConnector(BaseConnector):
     platform = "x"
     uses_pkce = True
 
-    def _basic_auth_header(self) -> dict:
-        raw = f"{settings.X_CLIENT_ID}:{settings.X_CLIENT_SECRET}".encode()
+    def _basic_auth_header(self, client_id: str, client_secret: str) -> dict:
+        raw = f"{client_id}:{client_secret}".encode()
         return {"Authorization": "Basic " + base64.b64encode(raw).decode()}
 
     def authorize_url(self, state: str, code_challenge: str | None = None) -> str:
+        cfg = get_platform_config("x")
         params = {
             "response_type": "code",
-            "client_id": settings.X_CLIENT_ID,
-            "redirect_uri": settings.X_REDIRECT_URI,
+            "client_id": cfg["client_id"],
+            "redirect_uri": cfg["redirect_uri"],
             "scope": "tweet.read tweet.write users.read offline.access",
             "state": state,
             "code_challenge": code_challenge or "",
@@ -49,15 +50,16 @@ class XConnector(BaseConnector):
         return f"{AUTH}?{urlencode(params)}"
 
     def exchange_code(self, code: str, code_verifier: str | None = None) -> TokenBundle:
+        cfg = get_platform_config("x")
         with httpx.Client(timeout=30) as c:
             r = c.post(TOKEN, data={
                 "grant_type": "authorization_code",
                 "code": code,
-                "redirect_uri": settings.X_REDIRECT_URI,
+                "redirect_uri": cfg["redirect_uri"],
                 "code_verifier": code_verifier or "",
-                "client_id": settings.X_CLIENT_ID,
+                "client_id": cfg["client_id"],
             }, headers={
-                **self._basic_auth_header(),
+                **self._basic_auth_header(cfg["client_id"], cfg["client_secret"]),
                 "Content-Type": "application/x-www-form-urlencoded",
             })
             r.raise_for_status()
@@ -68,13 +70,14 @@ class XConnector(BaseConnector):
     def refresh(self, token: TokenBundle) -> TokenBundle:
         if not token.refresh_token:
             return token
+        cfg = get_platform_config("x")
         with httpx.Client(timeout=30) as c:
             r = c.post(TOKEN, data={
                 "grant_type": "refresh_token",
                 "refresh_token": token.refresh_token,
-                "client_id": settings.X_CLIENT_ID,
+                "client_id": cfg["client_id"],
             }, headers={
-                **self._basic_auth_header(),
+                **self._basic_auth_header(cfg["client_id"], cfg["client_secret"]),
                 "Content-Type": "application/x-www-form-urlencoded",
             })
             r.raise_for_status()

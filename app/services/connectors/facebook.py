@@ -14,10 +14,10 @@ from urllib.parse import urlencode
 import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential
 
-from app.config import settings
 from app.services.connectors.base import (
     BaseConnector, TokenBundle, RemoteAccount, MetricsBundle,
 )
+from app.services.platform_config import get_platform_config
 
 GRAPH = "https://graph.facebook.com/v21.0"
 
@@ -26,20 +26,22 @@ class FacebookConnector(BaseConnector):
     platform = "facebook"
 
     def authorize_url(self, state: str, code_challenge: str | None = None) -> str:
+        cfg = get_platform_config("facebook")
         params = {
-            "client_id": settings.FACEBOOK_APP_ID,
-            "redirect_uri": settings.FACEBOOK_REDIRECT_URI,
+            "client_id": cfg["client_id"],
+            "redirect_uri": cfg["redirect_uri"],
             "state": state,
             "scope": "pages_show_list,pages_manage_posts,pages_read_engagement,read_insights",
         }
         return "https://www.facebook.com/v21.0/dialog/oauth?" + urlencode(params)
 
     def exchange_code(self, code: str, code_verifier: str | None = None) -> TokenBundle:
+        cfg = get_platform_config("facebook")
         with httpx.Client(timeout=30) as c:
             r = c.get(f"{GRAPH}/oauth/access_token", params={
-                "client_id": settings.FACEBOOK_APP_ID,
-                "client_secret": settings.FACEBOOK_APP_SECRET,
-                "redirect_uri": settings.FACEBOOK_REDIRECT_URI,
+                "client_id": cfg["client_id"],
+                "client_secret": cfg["client_secret"],
+                "redirect_uri": cfg["redirect_uri"],
                 "code": code,
             })
             r.raise_for_status()

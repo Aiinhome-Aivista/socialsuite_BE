@@ -36,6 +36,16 @@ async def lifespan(app: FastAPI):
             if not admin_user.is_superadmin:
                 admin_user.is_superadmin = True
                 db.commit()
+
+        # Seed initial platform OAuth credentials from .env if table is empty
+        try:
+            from app.services.platform_config import seed_configs_from_env
+            seeded_count = seed_configs_from_env(db, overwrite=False)
+            if seeded_count > 0:
+                print(f"[Platform Config Seed] Auto-seeded {seeded_count} platform credentials from .env")
+        except Exception as se:
+            print(f"[Platform Config Seed] Notice: {se}")
+
         db.close()
     except Exception as e:
         print(f"[Database Init] Notice: could not initialize database yet ({e})")

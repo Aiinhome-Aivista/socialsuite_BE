@@ -17,10 +17,10 @@ from urllib.parse import urlencode
 import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential
 
-from app.config import settings
 from app.services.connectors.base import (
     BaseConnector, TokenBundle, RemoteAccount, MetricsBundle,
 )
+from app.services.platform_config import get_platform_config
 
 AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN = "https://oauth2.googleapis.com/token"
@@ -36,9 +36,10 @@ class YouTubeConnector(BaseConnector):
     platform = "youtube"
 
     def authorize_url(self, state: str, code_challenge: str | None = None) -> str:
+        cfg = get_platform_config("youtube")
         params = {
-            "client_id": settings.YOUTUBE_CLIENT_ID,
-            "redirect_uri": settings.YOUTUBE_REDIRECT_URI,
+            "client_id": cfg["client_id"],
+            "redirect_uri": cfg["redirect_uri"],
             "response_type": "code",
             "scope": SCOPES,
             "access_type": "offline",   # get a refresh token
@@ -48,12 +49,13 @@ class YouTubeConnector(BaseConnector):
         return f"{AUTH}?{urlencode(params)}"
 
     def exchange_code(self, code: str, code_verifier: str | None = None) -> TokenBundle:
+        cfg = get_platform_config("youtube")
         with httpx.Client(timeout=30) as c:
             r = c.post(TOKEN, data={
                 "code": code,
-                "client_id": settings.YOUTUBE_CLIENT_ID,
-                "client_secret": settings.YOUTUBE_CLIENT_SECRET,
-                "redirect_uri": settings.YOUTUBE_REDIRECT_URI,
+                "client_id": cfg["client_id"],
+                "client_secret": cfg["client_secret"],
+                "redirect_uri": cfg["redirect_uri"],
                 "grant_type": "authorization_code",
             })
             r.raise_for_status()
@@ -64,11 +66,12 @@ class YouTubeConnector(BaseConnector):
     def refresh(self, token: TokenBundle) -> TokenBundle:
         if not token.refresh_token:
             return token
+        cfg = get_platform_config("youtube")
         with httpx.Client(timeout=30) as c:
             r = c.post(TOKEN, data={
                 "refresh_token": token.refresh_token,
-                "client_id": settings.YOUTUBE_CLIENT_ID,
-                "client_secret": settings.YOUTUBE_CLIENT_SECRET,
+                "client_id": cfg["client_id"],
+                "client_secret": cfg["client_secret"],
                 "grant_type": "refresh_token",
             })
             r.raise_for_status()

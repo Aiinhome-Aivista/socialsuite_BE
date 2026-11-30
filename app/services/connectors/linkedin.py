@@ -16,10 +16,10 @@ from urllib.parse import urlencode
 import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential
 
-from app.config import settings
 from app.services.connectors.base import (
     BaseConnector, TokenBundle, RemoteAccount, MetricsBundle,
 )
+from app.services.platform_config import get_platform_config
 
 AUTH = "https://www.linkedin.com/oauth/v2/authorization"
 TOKEN = "https://www.linkedin.com/oauth/v2/accessToken"
@@ -31,23 +31,25 @@ class LinkedInConnector(BaseConnector):
     platform = "linkedin"
 
     def authorize_url(self, state: str, code_challenge: str | None = None) -> str:
+        cfg = get_platform_config("linkedin")
         params = {
             "response_type": "code",
-            "client_id": settings.LINKEDIN_CLIENT_ID,
-            "redirect_uri": settings.LINKEDIN_REDIRECT_URI,
+            "client_id": cfg["client_id"],
+            "redirect_uri": cfg["redirect_uri"],
             "state": state,
             "scope": "openid profile email w_member_social",
         }
         return f"{AUTH}?{urlencode(params)}"
 
     def exchange_code(self, code: str, code_verifier: str | None = None) -> TokenBundle:
+        cfg = get_platform_config("linkedin")
         with httpx.Client(timeout=30) as c:
             r = c.post(TOKEN, data={
                 "grant_type": "authorization_code",
                 "code": code,
-                "redirect_uri": settings.LINKEDIN_REDIRECT_URI,
-                "client_id": settings.LINKEDIN_CLIENT_ID,
-                "client_secret": settings.LINKEDIN_CLIENT_SECRET,
+                "redirect_uri": cfg["redirect_uri"],
+                "client_id": cfg["client_id"],
+                "client_secret": cfg["client_secret"],
             }, headers={"Content-Type": "application/x-www-form-urlencoded"})
             r.raise_for_status()
             d = r.json()
@@ -61,12 +63,13 @@ class LinkedInConnector(BaseConnector):
     def refresh(self, token: TokenBundle) -> TokenBundle:
         if not token.refresh_token:
             return token
+        cfg = get_platform_config("linkedin")
         with httpx.Client(timeout=30) as c:
             r = c.post(TOKEN, data={
                 "grant_type": "refresh_token",
                 "refresh_token": token.refresh_token,
-                "client_id": settings.LINKEDIN_CLIENT_ID,
-                "client_secret": settings.LINKEDIN_CLIENT_SECRET,
+                "client_id": cfg["client_id"],
+                "client_secret": cfg["client_secret"],
             })
             r.raise_for_status()
             d = r.json()

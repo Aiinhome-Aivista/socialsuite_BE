@@ -18,21 +18,31 @@ from urllib.parse import urlencode
 import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential
 
-from app.config import settings
 from app.services.connectors.base import (
     BaseConnector, TokenBundle, RemoteAccount, MetricsBundle,
 )
+from app.services.platform_config import get_platform_config
 
 GRAPH = "https://graph.facebook.com/v21.0"
+
+
+def _get_ig_creds():
+    ig_cfg = get_platform_config("instagram")
+    fb_cfg = get_platform_config("facebook")
+    client_id = ig_cfg.get("client_id") or fb_cfg.get("client_id") or ""
+    client_secret = ig_cfg.get("client_secret") or fb_cfg.get("client_secret") or ""
+    redirect_uri = ig_cfg.get("redirect_uri") or ""
+    return client_id, client_secret, redirect_uri
 
 
 class InstagramConnector(BaseConnector):
     platform = "instagram"
 
     def authorize_url(self, state: str, code_challenge: str | None = None) -> str:
+        client_id, _, redirect_uri = _get_ig_creds()
         params = {
-            "client_id": settings.FACEBOOK_APP_ID,
-            "redirect_uri": settings.INSTAGRAM_REDIRECT_URI,
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
             "state": state,
             "scope": (
                 "instagram_basic,instagram_content_publish,"
@@ -42,11 +52,12 @@ class InstagramConnector(BaseConnector):
         return "https://www.facebook.com/v21.0/dialog/oauth?" + urlencode(params)
 
     def exchange_code(self, code: str, code_verifier: str | None = None) -> TokenBundle:
+        client_id, client_secret, redirect_uri = _get_ig_creds()
         with httpx.Client(timeout=30) as c:
             r = c.get(f"{GRAPH}/oauth/access_token", params={
-                "client_id": settings.FACEBOOK_APP_ID,
-                "client_secret": settings.FACEBOOK_APP_SECRET,
-                "redirect_uri": settings.INSTAGRAM_REDIRECT_URI,
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "redirect_uri": redirect_uri,
                 "code": code,
             })
             r.raise_for_status()
@@ -99,9 +110,12 @@ class InstagramConnector(BaseConnector):
         url = first["url"]
         parsed_url = urlparse(url)
         if parsed_url.hostname in ("localhost", "127.0.0.1") or not parsed_url.hostname:
-            base_parsed = urlparse(settings.INSTAGRAM_REDIRECT_URI)
-            base_url = f"{base_parsed.scheme}://{base_parsed.netloc}"
-            url = base_url + parsed_url.path
+            _, _, ig_redir = _get_ig_creds()
+            target_uri = ig_redir or settings.INSTAGRAM_REDIRECT_URI
+            if target_uri:
+                base_parsed = urlparse(target_uri)
+                base_url = f"{base_parsed.scheme}://{base_parsed.netloc}"
+                url = base_url + parsed_url.path
         
         with httpx.Client(timeout=120) as c:
             # step 1: create container

@@ -9,10 +9,10 @@ from urllib.parse import urlencode
 
 import httpx
 
-from app.config import settings
 from app.services.connectors.base import (
     BaseConnector, TokenBundle, RemoteAccount, MetricsBundle,
 )
+from app.services.platform_config import get_platform_config
 
 AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN = "https://oauth2.googleapis.com/token"
@@ -21,12 +21,20 @@ DATA_API = "https://analyticsdata.googleapis.com/v1beta"
 SCOPES = "https://www.googleapis.com/auth/analytics.readonly"
 
 
+def _get_ga_creds():
+    ga_cfg = get_platform_config("google_analytics")
+    yt_cfg = get_platform_config("youtube")
+    client_id = ga_cfg.get("client_id") or yt_cfg.get("client_id") or ""
+    client_secret = ga_cfg.get("client_secret") or yt_cfg.get("client_secret") or ""
+    redirect_uri = ga_cfg.get("redirect_uri") or yt_cfg.get("redirect_uri") or ""
+    return client_id, client_secret, redirect_uri
+
+
 class GoogleAnalyticsConnector(BaseConnector):
     platform = "google_analytics"
 
     def authorize_url(self, state: str, code_challenge: str | None = None) -> str:
-        client_id = settings.GOOGLE_ANALYTICS_CLIENT_ID or settings.YOUTUBE_CLIENT_ID
-        redirect_uri = settings.GOOGLE_ANALYTICS_REDIRECT_URI or settings.YOUTUBE_REDIRECT_URI
+        client_id, _, redirect_uri = _get_ga_creds()
         params = {
             "client_id": client_id,
             "redirect_uri": redirect_uri,
@@ -39,9 +47,7 @@ class GoogleAnalyticsConnector(BaseConnector):
         return f"{AUTH}?{urlencode(params)}"
 
     def exchange_code(self, code: str, code_verifier: str | None = None) -> TokenBundle:
-        client_id = settings.GOOGLE_ANALYTICS_CLIENT_ID or settings.YOUTUBE_CLIENT_ID
-        client_secret = settings.GOOGLE_ANALYTICS_CLIENT_SECRET or settings.YOUTUBE_CLIENT_SECRET
-        redirect_uri = settings.GOOGLE_ANALYTICS_REDIRECT_URI or settings.YOUTUBE_REDIRECT_URI
+        client_id, client_secret, redirect_uri = _get_ga_creds()
         with httpx.Client(timeout=30) as c:
             r = c.post(TOKEN, data={
                 "code": code,
@@ -58,8 +64,7 @@ class GoogleAnalyticsConnector(BaseConnector):
     def refresh(self, token: TokenBundle) -> TokenBundle:
         if not token.refresh_token:
             return token
-        client_id = settings.GOOGLE_ANALYTICS_CLIENT_ID or settings.YOUTUBE_CLIENT_ID
-        client_secret = settings.GOOGLE_ANALYTICS_CLIENT_SECRET or settings.YOUTUBE_CLIENT_SECRET
+        client_id, client_secret, _ = _get_ga_creds()
         with httpx.Client(timeout=30) as c:
             r = c.post(TOKEN, data={
                 "refresh_token": token.refresh_token,

@@ -738,3 +738,134 @@ def delete_llm_connection(
     db.commit()
     return {"success": True, "message": "Connection record removed successfully"}
 
+
+# ---------- 6. Platform OAuth & Credentials Management (Database-Driven) ----------
+from app.services.platform_config import (
+    get_all_configs_for_admin,
+    save_platform_config,
+    seed_configs_from_env,
+    get_platform_config,
+    SUPPORTED_PLATFORMS,
+)
+
+
+class PlatformConfigIn(BaseModel):
+    client_id: str = ""
+    client_secret: Optional[str] = None
+    redirect_uri: Optional[str] = ""
+    extra: Optional[dict] = None
+    is_active: bool = True
+
+
+@router.get("/platforms/configs")
+def list_platform_configs(
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """Lists all supported social platform OAuth configurations with masked secrets."""
+    return get_all_configs_for_admin(db)
+
+
+@router.put("/platforms/configs/{platform}")
+def update_platform_config(
+    platform: str,
+    payload: PlatformConfigIn,
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """Saves or updates credentials for a social platform."""
+    plat_key = platform.lower()
+    if plat_key not in SUPPORTED_PLATFORMS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported platform: {platform}. Supported: {', '.join(SUPPORTED_PLATFORMS)}",
+        )
+
+    saved = save_platform_config(
+        db=db,
+        platform=plat_key,
+        client_id=payload.client_id,
+        client_secret=payload.client_secret,
+        redirect_uri=payload.redirect_uri or "",
+        extra=payload.extra,
+        is_active=payload.is_active,
+    )
+    return {
+        "success": True,
+        "message": f"{platform.title()} configuration updated successfully.",
+        "platform": saved.platform,
+        "is_active": saved.is_active,
+        "has_secret": bool(saved.client_secret_enc),
+    }
+
+
+@router.post("/platforms/configs/{platform}/toggle")
+def toggle_platform_active(
+    platform: str,
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """Toggles active/inactive status for a platform connector."""
+    from app.models.platform_config import PlatformOAuthConfig
+    from app.services.platform_config import clear_config_cache
+
+    plat_key = platform.lower()
+    row = db.query(PlatformOAuthConfig).filter(PlatformOAuthConfig.platform == plat_key).first()
+    if not row:
+        row = PlatformOAuthConfig(platform=plat_key, is_active=False)
+        db.add(row)
+    else:
+        row.is_active = not row.is_active
+
+    db.commit()
+    clear_config_cache(plat_key)
+    return {"success": True, "platform": plat_key, "is_active": row.is_active}
+
+
+@router.post("/platforms/configs/seed-from-env")
+def seed_platform_configs(
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """One-time migration utility: Copies credentials from .env to the database."""
+    count = seed_configs_from_env(db=db, overwrite=True)
+    return {
+        "success": True,
+        "message": f"Successfully migrated {count} platform credentials from .env to the database.",
+        "count": count,
+    }
+
+
+@router.post("/platforms/configs/{platform}/test")
+def test_platform_config(
+    platform: str,
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    """Tests if platform credentials and redirect URIs are configured correctly."""
+    plat_key = platform.lower()
+    cfg = get_platform_config(plat_key, db=db)
+
+    issues = []
+    if not cfg.get("client_id"):
+        issues.append("Client ID / App ID is missing.")
+    if not cfg.get("client_secret") and plat_key != "google_auth":
+        issues.append("Client Secret is missing.")
+    if not cfg.get("redirect_uri") and plat_key != "google_auth":
+        issues.append("Redirect URI / Callback URL is missing.")
+
+    if issues:
+        return {
+            "success": False,
+            "status": "incomplete",
+            "message": "Configuration incomplete: " + " ".join(issues),
+            "issues": issues,
+        }
+
+    return {
+        "success": True,
+        "status": "configured",
+        "message": f"{platform.title()} credentials format and configuration appear valid.",
+    }
+
+

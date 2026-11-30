@@ -14,20 +14,23 @@ from app.config import settings
 from app.services.connectors.base import (
     BaseConnector, TokenBundle, RemoteAccount, MetricsBundle,
 )
+from app.services.platform_config import get_platform_config
 
-PINTEREST_API = (
-    "https://api-sandbox.pinterest.com/v5"
-    if settings.PINTEREST_ENV == "sandbox"
-    else "https://api.pinterest.com/v5"
-)
 
 class PinterestConnector(BaseConnector):
     platform = "pinterest"
 
+    @property
+    def api_url(self) -> str:
+        cfg = get_platform_config("pinterest")
+        env = (cfg.get("extra") or {}).get("environment") or settings.PINTEREST_ENV
+        return "https://api-sandbox.pinterest.com/v5" if env == "sandbox" else "https://api.pinterest.com/v5"
+
     def authorize_url(self, state: str, code_challenge: str | None = None) -> str:
+        cfg = get_platform_config("pinterest")
         params = {
-            "client_id": settings.PINTEREST_APP_ID,
-            "redirect_uri": settings.PINTEREST_REDIRECT_URI,
+            "client_id": cfg["client_id"],
+            "redirect_uri": cfg["redirect_uri"],
             "response_type": "code",
             "scope": "boards:read,boards:write,pins:read,pins:write,user_accounts:read,video:write",
             "state": state,
@@ -35,17 +38,18 @@ class PinterestConnector(BaseConnector):
         return "https://www.pinterest.com/oauth/?" + urlencode(params)
 
     def exchange_code(self, code: str, code_verifier: str | None = None) -> TokenBundle:
-        auth_string = f"{settings.PINTEREST_APP_ID}:{settings.PINTEREST_APP_SECRET}"
+        cfg = get_platform_config("pinterest")
+        auth_string = f"{cfg['client_id']}:{cfg['client_secret']}"
         auth_header = base64.b64encode(auth_string.encode()).decode()
 
         with httpx.Client(timeout=30) as c:
-            r = c.post(f"{PINTEREST_API}/oauth/token", headers={
+            r = c.post(f"{self.api_url}/oauth/token", headers={
                 "Authorization": f"Basic {auth_header}",
                 "Content-Type": "application/x-www-form-urlencoded"
             }, data={
                 "grant_type": "authorization_code",
                 "code": code,
-                "redirect_uri": settings.PINTEREST_REDIRECT_URI,
+                "redirect_uri": cfg["redirect_uri"],
             })
             r.raise_for_status()
             data = r.json()
@@ -76,7 +80,7 @@ class PinterestConnector(BaseConnector):
 
     def fetch_accounts(self, token: TokenBundle) -> list[RemoteAccount]:
         with httpx.Client(timeout=30) as c:
-            r = c.get(f"{PINTEREST_API}/user_account", headers={
+            r = c.get(f"{self.api_url}/user_account", headers={
                 "Authorization": f"Bearer {token.access_token}"
             })
             r.raise_for_status()
@@ -93,14 +97,14 @@ class PinterestConnector(BaseConnector):
 
     def _get_or_create_board(self, c: httpx.Client, access_token: str) -> str:
         """Return the first board ID, creating a default board if the user has none."""
-        r_boards = c.get(f"{PINTEREST_API}/boards", headers={
+        r_boards = c.get(f"{self.api_url}/boards", headers={
             "Authorization": f"Bearer {access_token}"
         })
         self._raise_for_status(r_boards)
         items = r_boards.json().get("items", [])
 
         if not items:
-            r_create = c.post(f"{PINTEREST_API}/boards", headers={
+            r_create = c.post(f"{self.api_url}/boards", headers={
                 "Authorization": f"Bearer {access_token}",
                 "Content-Type": "application/json"
             }, json={"name": "Social Suite", "description": "Pins from Social Suite"})
@@ -117,7 +121,7 @@ class PinterestConnector(BaseConnector):
         import time
 
         # Step 1 — Register the media upload
-        r_reg = c.post(f"{PINTEREST_API}/media", headers={
+        r_reg = c.post(f"{self.api_url}/media", headers={
             "Authorization": f"Bearer {access_token}",
             "Content-Type": "application/json"
         }, json={"media_type": "video"})
@@ -140,7 +144,7 @@ class PinterestConnector(BaseConnector):
         auth_headers = {"Authorization": f"Bearer {access_token}"}
         for _ in range(60):          # 60 × 5 s = 5 min max
             time.sleep(5)
-            r_status = c.get(f"{PINTEREST_API}/media/{media_id}", headers=auth_headers)
+            r_status = c.get(f"{self.api_url}/media/{media_id}", headers=auth_headers)
             self._raise_for_status(r_status)
             status = r_status.json().get("status", "")
             if status == "succeeded":
@@ -208,7 +212,7 @@ class PinterestConnector(BaseConnector):
             if link:
                 payload["link"] = link
 
-            r_pin = c.post(f"{PINTEREST_API}/pins", headers={
+            r_pin = c.post(f"{self.api_url}/pins", headers={
                 "Authorization": f"Bearer {access_token}",
                 "Content-Type": "application/json"
             }, json=payload)
@@ -218,7 +222,7 @@ class PinterestConnector(BaseConnector):
 
     def fetch_metrics(self, access_token, external_id) -> MetricsBundle:
         with httpx.Client(timeout=30) as c:
-            r = c.get(f"{PINTEREST_API}/user_account", headers={
+            r = c.get(f"{self.api_url}/user_account", headers={
                 "Authorization": f"Bearer {access_token}"
             })
             if r.status_code == 200:
