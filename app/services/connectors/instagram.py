@@ -172,3 +172,31 @@ class InstagramConnector(BaseConnector):
 
         return MetricsBundle(followers=followers, likes=total_likes)
 
+    def fetch_post_metrics(self, access_token: str, external_id: str, external_post_id: str) -> MetricsBundle | None:
+        with httpx.Client(timeout=20) as c:
+            r = c.get(f"{GRAPH}/{external_post_id}", params={
+                "access_token": access_token,
+                "fields": "like_count,comments_count",
+            })
+            r.raise_for_status()
+            d = r.json()
+            likes = d.get("like_count", 0)
+            comments = d.get("comments_count", 0)
+
+            impressions = 0
+            try:
+                ins = c.get(f"{GRAPH}/{external_post_id}/insights", params={
+                    "access_token": access_token,
+                    "metric": "impressions,reach",
+                })
+                if ins.status_code == 200:
+                    for item in ins.json().get("data", []):
+                        if item.get("name") == "impressions" and item.get("values"):
+                            impressions = item["values"][0].get("value", 0)
+                            break
+                        if item.get("name") == "reach" and item.get("values") and not impressions:
+                            impressions = item["values"][0].get("value", 0)
+            except Exception:
+                pass
+            return MetricsBundle(likes=likes, comments=comments, impressions=impressions)
+

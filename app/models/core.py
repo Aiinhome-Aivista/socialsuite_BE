@@ -150,3 +150,15 @@ class LLMConnection(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 
+class PostMetricSnapshot(Base):
+    """Per-post metrics pull for a published PostTarget."""
+    __tablename__ = "post_metric_snapshots"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    post_target_id: Mapped[int] = mapped_column(Integer, index=True)
+    captured_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
+    followers: Mapped[int] = mapped_column(Integer, default=0)
+    likes: Mapped[int] = mapped_column(Integer, default=0)
+    comments: Mapped[int] = mapped_column(Integer, default=0)
+    shares: Mapped[int] = mapped_column(Integer, default=0)
+    impressions: Mapped[int] = mapped_column(Integer, default=0)

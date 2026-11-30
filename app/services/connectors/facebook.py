@@ -133,3 +133,29 @@ class FacebookConnector(BaseConnector):
 
         return MetricsBundle(followers=followers, likes=total_likes)
 
+    def fetch_post_metrics(self, access_token: str, external_id: str, external_post_id: str) -> MetricsBundle | None:
+        with httpx.Client(timeout=20) as c:
+            r = c.get(f"{GRAPH}/{external_post_id}", params={
+                "access_token": access_token,
+                "fields": "reactions.summary(true),comments.summary(true),shares",
+            })
+            r.raise_for_status()
+            d = r.json()
+            likes = d.get("reactions", {}).get("summary", {}).get("total_count", 0)
+            comments = d.get("comments", {}).get("summary", {}).get("total_count", 0)
+            shares = d.get("shares", {}).get("count", 0)
+
+            impressions = 0
+            try:
+                ins = c.get(f"{GRAPH}/{external_post_id}/insights", params={
+                    "access_token": access_token,
+                    "metric": "post_impressions",
+                })
+                if ins.status_code == 200:
+                    data = ins.json().get("data", [])
+                    if data and data[0].get("values"):
+                        impressions = data[0]["values"][0].get("value", 0)
+            except Exception:
+                pass
+            return MetricsBundle(likes=likes, comments=comments, shares=shares, impressions=impressions)
+

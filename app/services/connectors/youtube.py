@@ -176,3 +176,21 @@ class YouTubeConnector(BaseConnector):
             likes=total_likes,
             impressions=int(st.get("viewCount", 0)),
         )
+
+    def fetch_post_metrics(self, access_token: str, external_id: str, external_post_id: str) -> MetricsBundle | None:
+        with httpx.Client(timeout=20) as c:
+            r = c.get(
+                f"{DATA}/videos",
+                params={"part": "statistics", "id": external_post_id},
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            r.raise_for_status()
+            items = r.json().get("items", [])
+            if not items:
+                return None
+            st = items[0].get("statistics", {})
+            return MetricsBundle(
+                likes=int(st.get("likeCount", 0)),
+                comments=int(st.get("commentCount", 0)),
+                impressions=int(st.get("viewCount", 0)),
+            )
