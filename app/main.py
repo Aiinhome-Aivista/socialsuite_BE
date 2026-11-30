@@ -10,6 +10,12 @@ from contextlib import asynccontextmanager
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    try:
+        from app.database import Base, engine
+        import app.models  # noqa: F401
+        Base.metadata.create_all(bind=engine)
+    except Exception as e:
+        print(f"Warning: create_all skipped/failed during startup: {e}")
     from app.services.scheduler import start_scheduler
     start_scheduler()
     yield

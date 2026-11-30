@@ -132,3 +132,19 @@ class XConnector(BaseConnector):
 
         return MetricsBundle(followers=followers, likes=total_likes)
 
+    def fetch_post_metrics(self, access_token: str, external_id: str, external_post_id: str) -> MetricsBundle | None:
+        with httpx.Client(timeout=20) as c:
+            r = c.get(
+                f"{API}/tweets/{external_post_id}",
+                params={"tweet.fields": "public_metrics"},
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            r.raise_for_status()
+            pm = r.json().get("data", {}).get("public_metrics", {})
+            return MetricsBundle(
+                likes=pm.get("like_count", 0),
+                comments=pm.get("reply_count", 0),
+                shares=pm.get("retweet_count", 0),
+                impressions=pm.get("impression_count", 0),
+            )
+

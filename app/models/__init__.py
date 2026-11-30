@@ -7,6 +7,7 @@ from app.models.core import (  # noqa: F401
     PostTarget,
     Approval,
     AnalyticsSnapshot,
+    PostMetricSnapshot,
 )
 from app.models.oauth import OAuthState  # noqa: F401
 from app.models.enums import (  # noqa: F401

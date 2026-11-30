@@ -68,6 +68,10 @@ class BaseConnector(ABC):
     @abstractmethod
     def fetch_metrics(self, access_token: str, external_id: str) -> MetricsBundle: ...
 
+    # Optional: override when the platform supports per-post metrics
+    def fetch_post_metrics(self, access_token: str, external_id: str, external_post_id: str) -> MetricsBundle | None:
+        return None
+
     # Optional: override when the platform supports refresh tokens
     def refresh(self, token: TokenBundle) -> TokenBundle:
         return token

@@ -21,7 +21,7 @@ email-validator==2.2.0
 # --- AI: Mistral (cloud + local) + Vector DB ---
 mistralai==1.2.5              # Mistral cloud SDK
 httpx==0.27.2               # used to talk to local Mistral (Ollama / vLLM) too
-chromadb==0.5.23             # vector DB for brand-voice / RAG
+chromadb>=1.0.0           # vector DB for brand-voice / RAG
 
 # --- Scheduling (no Docker; APScheduler with a MySQL jobstore) ---
 apscheduler==3.11.0

@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func
@@ -9,14 +9,13 @@ from app.core.deps import get_current_user, require_role
 from app.models import (
     User, SocialAccount, AnalyticsSnapshot, Post, Approval,
     ApprovalStatus, PostStatus, Role, PostTarget, TargetStatus,
+    PostMetricSnapshot,
 )
-
-router = APIRouter(tags=["analytics-approvals"])
-
-
-from datetime import datetime, timezone, timedelta
 from app.services.publisher import _ensure_fresh_token
 from app.services.connectors.registry import get_connector
+from app.services.ai.content import generate_post_comparison_suggestions
+
+router = APIRouter(tags=["analytics-approvals"])
 
 @router.get("/analytics/summary")
 def analytics_summary(
@@ -94,6 +93,187 @@ def analytics_summary(
                 totals[k] += getattr(latest, k)
                 
     return {"totals": totals, "accounts": per_account}
+
+
+def _closest_followers(snapshots: list[AnalyticsSnapshot], target_dt: datetime | None, fallback: int) -> int:
+    """Return follower count from the account snapshot closest to target_dt."""
+    if not snapshots:
+        return fallback
+    if not target_dt:
+        return snapshots[0].followers
+    target_utc = target_dt.replace(tzinfo=timezone.utc) if target_dt.tzinfo is None else target_dt
+    best = min(
+        snapshots,
+        key=lambda s: abs((s.captured_at.replace(tzinfo=timezone.utc) - target_utc).total_seconds()),
+    )
+    return best.followers
+
+
+def _get_account_breakdown_data(db: Session, account_id: int, org_id: int, days: int | None = 7) -> dict:
+    account = (
+        db.query(SocialAccount)
+        .filter(SocialAccount.id == account_id, SocialAccount.organization_id == org_id)
+        .first()
+    )
+    if not account:
+        raise HTTPException(status_code=404, detail="Social account not found")
+
+    account_snapshots = (
+        db.query(AnalyticsSnapshot)
+        .filter(AnalyticsSnapshot.social_account_id == account.id)
+        .order_by(AnalyticsSnapshot.captured_at.desc())
+        .all()
+    )
+    latest_acc_snap = account_snapshots[0] if account_snapshots else None
+    account_followers = latest_acc_snap.followers if latest_acc_snap else 0
+
+    now = datetime.now(timezone.utc)
+    query = (
+        db.query(PostTarget, Post)
+        .join(Post, Post.id == PostTarget.post_id)
+        .filter(
+            Post.organization_id == org_id,
+            PostTarget.social_account_id == account.id,
+            PostTarget.status == TargetStatus.published,
+        )
+    )
+    if days is not None and days > 0:
+        cutoff = now - timedelta(days=days)
+        query = query.filter(func.coalesce(PostTarget.published_at, Post.created_at) >= cutoff)
+
+    rows = (
+        query
+        .order_by(func.coalesce(PostTarget.published_at, Post.created_at).desc())
+        .limit(50)
+        .all()
+    )
+
+    six_hours_ago = now - timedelta(hours=6)
+    connector = None
+    token = None
+
+    posts_out = []
+    for target, post in rows:
+        post_snap = (
+            db.query(PostMetricSnapshot)
+            .filter(PostMetricSnapshot.post_target_id == target.id)
+            .order_by(PostMetricSnapshot.captured_at.desc())
+            .first()
+        )
+
+        needs_refresh = (
+            not post_snap
+            or post_snap.captured_at.replace(tzinfo=timezone.utc) < six_hours_ago
+        )
+        if needs_refresh and target.external_post_id:
+            try:
+                if connector is None:
+                    connector = get_connector(account.platform.value)
+                    token = _ensure_fresh_token(db, account, connector)
+                metrics = connector.fetch_post_metrics(token, account.external_id, target.external_post_id)
+                if metrics is not None:
+                    new_snap = PostMetricSnapshot(
+                        post_target_id=target.id,
+                        followers=account_followers,
+                        likes=metrics.likes,
+                        comments=metrics.comments,
+                        shares=metrics.shares,
+                        impressions=metrics.impressions,
+                    )
+                    db.add(new_snap)
+                    db.commit()
+                    db.refresh(new_snap)
+                    post_snap = new_snap
+            except Exception as e:
+                print(f"Failed to fetch post metrics for target {target.id}: {e}")
+
+        pub_dt = target.published_at or post.created_at
+        if pub_dt and pub_dt.tzinfo is None:
+            pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+
+        followers_val = (
+            post_snap.followers
+            if post_snap and post_snap.followers
+            else _closest_followers(account_snapshots, pub_dt, account_followers)
+        )
+
+        posts_out.append({
+            "post_id": post.id,
+            "post_target_id": target.id,
+            "body": post.body,
+            "media": post.media or [],
+            "link": post.link,
+            "published_at": pub_dt.isoformat() if pub_dt else None,
+            "external_post_id": target.external_post_id,
+            "followers": followers_val,
+            "impressions": post_snap.impressions if post_snap else 0,
+            "likes": post_snap.likes if post_snap else 0,
+            "comments": post_snap.comments if post_snap else 0,
+            "shares": post_snap.shares if post_snap else 0,
+        })
+
+    comparison = None
+    if len(posts_out) >= 2:
+        latest_post = posts_out[0]
+        prev_post = posts_out[1]
+        comparison = {
+            "latest_post_id": latest_post["post_id"],
+            "previous_post_id": prev_post["post_id"],
+            "followers_delta": latest_post["followers"] - prev_post["followers"],
+            "impressions_delta": latest_post["impressions"] - prev_post["impressions"],
+            "likes_delta": latest_post["likes"] - prev_post["likes"],
+        }
+
+    return {
+        "account": {
+            "account_id": account.id,
+            "platform": account.platform.value,
+            "display_name": account.display_name,
+            "avatar_url": account.avatar_url,
+            "followers": account_followers,
+            "likes": latest_acc_snap.likes if latest_acc_snap else 0,
+            "impressions": latest_acc_snap.impressions if latest_acc_snap else 0,
+            "posts_count": len(posts_out),
+        },
+        "posts": posts_out,
+        "comparison": comparison,
+    }
+
+
+@router.get("/analytics/accounts/{account_id}/breakdown")
+def account_breakdown(
+    account_id: int,
+    org_id: int,
+    days: int = 7,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Per-post breakdown (followers, impressions, likes) for a specific social account."""
+    return _get_account_breakdown_data(db, account_id, org_id, days=days if days > 0 else None)
+
+
+@router.post("/analytics/accounts/{account_id}/suggestions")
+def account_post_suggestions(
+    account_id: int,
+    org_id: int,
+    days: int = 7,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """AI comparison with previous post & improvement suggestions for upcoming posts."""
+    data = _get_account_breakdown_data(db, account_id, org_id, days=days if days > 0 else None)
+    acc = data["account"]
+    return generate_post_comparison_suggestions(
+        platform=acc["platform"],
+        display_name=acc["display_name"],
+        account_metrics={
+            "followers": acc["followers"],
+            "likes": acc["likes"],
+            "impressions": acc["impressions"],
+            "posts_count": acc["posts_count"],
+        },
+        posts=data["posts"],
+    )
 
 
 # ---------------- Approvals ----------------
