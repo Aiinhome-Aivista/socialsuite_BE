@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func
@@ -7,16 +7,14 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.core.deps import get_current_user, require_role
 from app.models import (
-    User, SocialAccount, AnalyticsSnapshot, Post, Approval,
-    ApprovalStatus, PostStatus, Role,
+    User, SocialAccount, AnalyticsSnapshot, Post, PostTarget, Approval,
+    ApprovalStatus, PostStatus, TargetStatus, Role,
 )
-
-router = APIRouter(tags=["analytics-approvals"])
-
-
-from datetime import datetime, timezone, timedelta
 from app.services.publisher import _ensure_fresh_token
 from app.services.connectors.registry import get_connector
+from app.services.ai.content import generate_account_suggestions
+
+router = APIRouter(tags=["analytics-approvals"])
 
 @router.get("/analytics/summary")
 def analytics_summary(
@@ -81,6 +79,116 @@ def analytics_summary(
                 totals[k] += getattr(latest, k)
                 
     return {"totals": totals, "accounts": per_account}
+
+
+@router.get("/analytics/accounts/{account_id}/breakdown")
+def account_breakdown(
+    account_id: int,
+    org_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Per-account post-level breakdown + AI comparison & next-post suggestions."""
+    account = (
+        db.query(SocialAccount)
+        .filter(SocialAccount.id == account_id, SocialAccount.organization_id == org_id)
+        .first()
+    )
+    if not account:
+        raise HTTPException(status_code=404, detail="Social account not found")
+
+    snapshots = (
+        db.query(AnalyticsSnapshot)
+        .filter(AnalyticsSnapshot.social_account_id == account.id)
+        .order_by(AnalyticsSnapshot.captured_at.desc())
+        .limit(30)
+        .all()
+    )
+    latest_snap = snapshots[0] if snapshots else None
+
+    account_metrics = {
+        "account_id": account.id,
+        "platform": account.platform.value,
+        "display_name": account.display_name,
+        "avatar_url": account.avatar_url,
+        "followers": latest_snap.followers if latest_snap else 0,
+        "likes": latest_snap.likes if latest_snap else 0,
+        "impressions": latest_snap.impressions if latest_snap else 0,
+    }
+
+    rows = (
+        db.query(PostTarget, Post)
+        .join(Post, PostTarget.post_id == Post.id)
+        .filter(
+            PostTarget.social_account_id == account.id,
+            Post.organization_id == org_id,
+            PostTarget.status == TargetStatus.published,
+        )
+        .order_by(func.coalesce(PostTarget.published_at, Post.created_at).desc())
+        .limit(25)
+        .all()
+    )
+
+    ext_ids = [t.external_post_id for t, _ in rows if t.external_post_id]
+    live_post_metrics = {}
+    if ext_ids:
+        try:
+            connector = get_connector(account.platform.value)
+            token = _ensure_fresh_token(db, account, connector)
+            live_post_metrics = connector.fetch_post_metrics(token, account.external_id, ext_ids)
+        except Exception as e:
+            print(f"Failed to fetch post metrics for account {account.id}: {e}")
+
+    def _followers_for_date(dt: datetime | None) -> int:
+        if not snapshots:
+            return 0
+        if not dt:
+            return snapshots[0].followers
+        target_ts = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+        closest = min(
+            snapshots,
+            key=lambda s: abs(
+                (s.captured_at.replace(tzinfo=timezone.utc) if s.captured_at.tzinfo is None else s.captured_at)
+                - target_ts
+            ),
+        )
+        return closest.followers
+
+    posts_payload = []
+    for target, post in rows:
+        pub_dt = target.published_at or post.created_at
+        live = live_post_metrics.get(target.external_post_id or "")
+        posts_payload.append({
+            "id": post.id,
+            "target_id": target.id,
+            "external_post_id": target.external_post_id,
+            "body": post.body or "",
+            "media": post.media or [],
+            "link": post.link,
+            "has_media": bool(post.media),
+            "has_link": bool(post.link),
+            "published_at": pub_dt.isoformat() if pub_dt else None,
+            "followers": (live.followers if live and live.followers else _followers_for_date(pub_dt)),
+            "impressions": live.impressions if live else 0,
+            "likes": live.likes if live else 0,
+            "comments": live.comments if live else 0,
+            "shares": live.shares if live else 0,
+            "metrics_source": "live" if live else "snapshot",
+        })
+
+    suggestions = generate_account_suggestions(
+        org_id=org_id,
+        platform=account.platform.value,
+        display_name=account.display_name,
+        account_metrics=account_metrics,
+        posts=posts_payload,
+    )
+
+    return {
+        "account": account_metrics,
+        "posts": posts_payload,
+        "suggestions": suggestions,
+    }
 
 
 # ---------------- Approvals ----------------

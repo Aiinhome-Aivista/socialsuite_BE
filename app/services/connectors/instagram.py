@@ -20,7 +20,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 
 from app.config import settings
 from app.services.connectors.base import (
-    BaseConnector, TokenBundle, RemoteAccount, MetricsBundle,
+    BaseConnector, TokenBundle, RemoteAccount, MetricsBundle, PostMetricsBundle,
 )
 
 GRAPH = "https://graph.facebook.com/v21.0"
@@ -171,4 +171,44 @@ class InstagramConnector(BaseConnector):
                 pass  # like count is best-effort
 
         return MetricsBundle(followers=followers, likes=total_likes)
+
+    def fetch_post_metrics(
+        self, access_token: str, external_id: str, external_post_ids: list[str]
+    ) -> dict[str, PostMetricsBundle]:
+        if not external_post_ids:
+            return {}
+        results: dict[str, PostMetricsBundle] = {}
+        wanted = set(external_post_ids)
+        with httpx.Client(timeout=30) as c:
+            try:
+                r = c.get(f"{GRAPH}/{external_id}/media", params={
+                    "access_token": access_token,
+                    "fields": "id,like_count,comments_count,insights.metric(impressions)",
+                    "limit": 50,
+                })
+                if r.status_code != 200:
+                    r = c.get(f"{GRAPH}/{external_id}/media", params={
+                        "access_token": access_token,
+                        "fields": "id,like_count,comments_count",
+                        "limit": 50,
+                    })
+                r.raise_for_status()
+                for item in r.json().get("data", []):
+                    pid = item.get("id")
+                    if pid not in wanted:
+                        continue
+                    impressions = 0
+                    for ins in item.get("insights", {}).get("data", []):
+                        if ins.get("name") == "impressions":
+                            vals = ins.get("values", [])
+                            if vals:
+                                impressions = int(vals[0].get("value", 0) or 0)
+                    results[pid] = PostMetricsBundle(
+                        likes=int(item.get("like_count", 0) or 0),
+                        comments=int(item.get("comments_count", 0) or 0),
+                        impressions=impressions,
+                    )
+            except Exception:
+                pass
+        return results
 

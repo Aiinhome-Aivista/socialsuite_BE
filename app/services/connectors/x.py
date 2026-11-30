@@ -20,7 +20,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 
 from app.config import settings
 from app.services.connectors.base import (
-    BaseConnector, TokenBundle, RemoteAccount, MetricsBundle,
+    BaseConnector, TokenBundle, RemoteAccount, MetricsBundle, PostMetricsBundle,
 )
 
 AUTH = "https://twitter.com/i/oauth2/authorize"
@@ -131,4 +131,33 @@ class XConnector(BaseConnector):
                 pass  # like count is best-effort; free tier may not allow timeline reads
 
         return MetricsBundle(followers=followers, likes=total_likes)
+
+    def fetch_post_metrics(
+        self, access_token: str, external_id: str, external_post_ids: list[str]
+    ) -> dict[str, PostMetricsBundle]:
+        if not external_post_ids:
+            return {}
+        results: dict[str, PostMetricsBundle] = {}
+        with httpx.Client(timeout=30) as c:
+            try:
+                r = c.get(
+                    f"{API}/tweets",
+                    params={
+                        "ids": ",".join(external_post_ids[:100]),
+                        "tweet.fields": "public_metrics",
+                    },
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+                r.raise_for_status()
+                for tweet in r.json().get("data", []):
+                    pm = tweet.get("public_metrics", {})
+                    results[tweet["id"]] = PostMetricsBundle(
+                        likes=int(pm.get("like_count", 0) or 0),
+                        impressions=int(pm.get("impression_count", 0) or 0),
+                        comments=int(pm.get("reply_count", 0) or 0),
+                        shares=int(pm.get("retweet_count", 0) or 0),
+                    )
+            except Exception:
+                pass
+        return results
 

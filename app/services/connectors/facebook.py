@@ -16,7 +16,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 
 from app.config import settings
 from app.services.connectors.base import (
-    BaseConnector, TokenBundle, RemoteAccount, MetricsBundle,
+    BaseConnector, TokenBundle, RemoteAccount, MetricsBundle, PostMetricsBundle,
 )
 
 GRAPH = "https://graph.facebook.com/v21.0"
@@ -132,4 +132,46 @@ class FacebookConnector(BaseConnector):
                 pass  # like count is best-effort
 
         return MetricsBundle(followers=followers, likes=total_likes)
+
+    def fetch_post_metrics(
+        self, access_token: str, external_id: str, external_post_ids: list[str]
+    ) -> dict[str, PostMetricsBundle]:
+        if not external_post_ids:
+            return {}
+        results: dict[str, PostMetricsBundle] = {}
+        wanted = set(external_post_ids)
+        with httpx.Client(timeout=30) as c:
+            try:
+                r = c.get(f"{GRAPH}/{external_id}/posts", params={
+                    "access_token": access_token,
+                    "fields": "id,reactions.summary(true),comments.summary(true),shares,insights.metric(post_impressions)",
+                    "limit": 50,
+                })
+                if r.status_code != 200:
+                    # Retry without insights in case read_insights scope is missing
+                    r = c.get(f"{GRAPH}/{external_id}/posts", params={
+                        "access_token": access_token,
+                        "fields": "id,reactions.summary(true),comments.summary(true),shares",
+                        "limit": 50,
+                    })
+                r.raise_for_status()
+                for item in r.json().get("data", []):
+                    pid = item.get("id")
+                    if pid not in wanted:
+                        continue
+                    impressions = 0
+                    for ins in item.get("insights", {}).get("data", []):
+                        if ins.get("name") == "post_impressions":
+                            vals = ins.get("values", [])
+                            if vals:
+                                impressions = int(vals[0].get("value", 0) or 0)
+                    results[pid] = PostMetricsBundle(
+                        likes=int(item.get("reactions", {}).get("summary", {}).get("total_count", 0) or 0),
+                        comments=int(item.get("comments", {}).get("summary", {}).get("total_count", 0) or 0),
+                        shares=int(item.get("shares", {}).get("count", 0) or 0),
+                        impressions=impressions,
+                    )
+            except Exception:
+                pass
+        return results
 

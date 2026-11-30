@@ -18,10 +18,10 @@ class MistralClient:
         self.mode = settings.MISTRAL_MODE.lower()
 
     # ---- public API ----
-    def chat(self, system: str, user: str, temperature: float = 0.7, max_tokens: int = 800) -> str:
+    def chat(self, system: str, user: str, temperature: float = 0.7, max_tokens: int = 800, timeout: float = 120) -> str:
         if self.mode == "cloud":
             return self._chat_cloud(system, user, temperature, max_tokens)
-        return self._chat_local(system, user, temperature, max_tokens)
+        return self._chat_local(system, user, temperature, max_tokens, timeout=timeout)
 
     # ---- cloud (Mistral SDK) ----
     def _chat_cloud(self, system: str, user: str, temperature: float, max_tokens: int) -> str:
@@ -42,7 +42,7 @@ class MistralClient:
         return resp.choices[0].message.content.strip()
 
     # ---- local (OpenAI-compatible OR Ollama native) ----
-    def _chat_local(self, system: str, user: str, temperature: float, max_tokens: int) -> str:
+    def _chat_local(self, system: str, user: str, temperature: float, max_tokens: int, timeout: float = 120) -> str:
         base = settings.MISTRAL_LOCAL_URL or settings.MISTRAL_LOCAL_BASE_URL
         base = base.rstrip("/")
         
@@ -77,7 +77,7 @@ class MistralClient:
                 "max_tokens": max_tokens,
             }
 
-        with httpx.Client(timeout=120) as c:
+        with httpx.Client(timeout=timeout) as c:
             r = c.post(url, json=payload)
             if r.status_code != 200:
                 raise RuntimeError(f"AI Server Error ({r.status_code}): {r.text}")

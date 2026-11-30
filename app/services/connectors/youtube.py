@@ -19,7 +19,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 
 from app.config import settings
 from app.services.connectors.base import (
-    BaseConnector, TokenBundle, RemoteAccount, MetricsBundle,
+    BaseConnector, TokenBundle, RemoteAccount, MetricsBundle, PostMetricsBundle,
 )
 
 AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -176,3 +176,31 @@ class YouTubeConnector(BaseConnector):
             likes=total_likes,
             impressions=int(st.get("viewCount", 0)),
         )
+
+    def fetch_post_metrics(
+        self, access_token: str, external_id: str, external_post_ids: list[str]
+    ) -> dict[str, PostMetricsBundle]:
+        if not external_post_ids:
+            return {}
+        results: dict[str, PostMetricsBundle] = {}
+        with httpx.Client(timeout=30) as c:
+            try:
+                r = c.get(
+                    f"{DATA}/videos",
+                    params={
+                        "part": "statistics",
+                        "id": ",".join(external_post_ids[:50]),
+                    },
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+                r.raise_for_status()
+                for vid in r.json().get("items", []):
+                    st = vid.get("statistics", {})
+                    results[vid["id"]] = PostMetricsBundle(
+                        likes=int(st.get("likeCount", 0) or 0),
+                        impressions=int(st.get("viewCount", 0) or 0),
+                        comments=int(st.get("commentCount", 0) or 0),
+                    )
+            except Exception:
+                pass
+        return results

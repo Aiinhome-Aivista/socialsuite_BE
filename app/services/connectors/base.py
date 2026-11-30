@@ -48,6 +48,15 @@ class MetricsBundle:
     demographics: dict = field(default_factory=dict)
 
 
+@dataclass
+class PostMetricsBundle:
+    likes: int = 0
+    impressions: int = 0
+    comments: int = 0
+    shares: int = 0
+    followers: int = 0
+
+
 class BaseConnector(ABC):
     platform: str = "base"
     uses_pkce: bool = False   # X sets this True
@@ -67,6 +76,12 @@ class BaseConnector(ABC):
 
     @abstractmethod
     def fetch_metrics(self, access_token: str, external_id: str) -> MetricsBundle: ...
+
+    # Optional: override when the platform supports per-post metrics
+    def fetch_post_metrics(
+        self, access_token: str, external_id: str, external_post_ids: list[str]
+    ) -> dict[str, PostMetricsBundle]:
+        return {}
 
     # Optional: override when the platform supports refresh tokens
     def refresh(self, token: TokenBundle) -> TokenBundle:
