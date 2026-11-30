@@ -133,3 +133,20 @@ class AnalyticsSnapshot(Base):
     impressions: Mapped[int] = mapped_column(Integer, default=0)
     watch_time_seconds: Mapped[int] = mapped_column(BigInteger, default=0)
     demographics: Mapped[dict] = mapped_column(JSON, default=dict)  # {age:{}, gender:{}, geo:{}}
+
+
+class LLMConnection(Base):
+    """Stores the LLM connection credentials and live status directly in database."""
+    __tablename__ = "llm_connections"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    provider: Mapped[str] = mapped_column(String(50))  # "gemini", "openai", "mistral", "groq", "anthropic", "local"
+    model: Mapped[str] = mapped_column(String(100))
+    api_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    base_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False)
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_tested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+

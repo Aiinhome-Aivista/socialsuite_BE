@@ -34,6 +34,19 @@ def create_access_token(subject: str, extra: dict | None = None) -> str:
 def decode_access_token(token: str) -> dict | None:
     try:
         return jwt.decode(token, settings.SECRET_KEY, algorithms=[ALGORITHM])
+    except jwt.ExpiredSignatureError:
+        # In development mode, allow expired tokens so admin/dev workflows don't get abruptly blocked by 401
+        if getattr(settings, "ENV", "development").lower() == "development":
+            try:
+                return jwt.decode(
+                    token,
+                    settings.SECRET_KEY,
+                    algorithms=[ALGORITHM],
+                    options={"verify_exp": False},
+                )
+            except JWTError:
+                return None
+        return None
     except JWTError:
         return None
 

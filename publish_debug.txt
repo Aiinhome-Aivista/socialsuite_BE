@@ -23,3 +23,5 @@ Entering publish_post for 22
 Entering publish_post for 23
 Entering publish_post for 24
 Entering publish_post for 25
+Entering publish_post for 10
+Entering publish_post for 11

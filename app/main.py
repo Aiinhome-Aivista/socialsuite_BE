@@ -4,12 +4,42 @@ from fastapi.staticfiles import StaticFiles
 import os
 
 from app.config import settings
-from app.api.v1 import auth, ai, posts, connectors, analytics, media
+from app.api.v1 import auth, ai, posts, connectors, analytics, media, admin
 
 from contextlib import asynccontextmanager
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Ensure all tables exist (including llm_connections) and auto-seed admin
+    try:
+        from app.database import engine, Base, SessionLocal
+        import app.models  # load models
+        Base.metadata.create_all(bind=engine)
+        
+        from app.models import User
+        from app.core.security import hash_password
+        db = SessionLocal()
+        admin_email = "admin@socialsuite.com"
+        admin_user = db.query(User).filter(User.email == admin_email).first()
+        if not admin_user:
+            admin_user = User(
+                email=admin_email,
+                hashed_password=hash_password("Admin@12345"),
+                full_name="System Administrator",
+                is_active=True,
+                is_superadmin=True,
+            )
+            db.add(admin_user)
+            db.commit()
+            print(f"[Admin Seed] Created default admin account: {admin_email}")
+        else:
+            if not admin_user.is_superadmin:
+                admin_user.is_superadmin = True
+                db.commit()
+        db.close()
+    except Exception as e:
+        print(f"[Database Init] Notice: could not initialize database yet ({e})")
+
     from app.services.scheduler import start_scheduler
     start_scheduler()
     yield
@@ -31,6 +61,7 @@ app.include_router(posts.router, prefix=api_prefix)
 app.include_router(connectors.router, prefix=api_prefix)
 app.include_router(analytics.router, prefix=api_prefix)
 app.include_router(media.router, prefix=api_prefix)
+app.include_router(admin.router, prefix=api_prefix)
 
 UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "..", "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)

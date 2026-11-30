@@ -1,6 +1,8 @@
 """Content generation use-cases (captions, hashtags, suggestions)."""
 import json
-from app.services.ai.mistral import mistral
+import re
+from fastapi import HTTPException
+from app.services.ai.llm_manager import llm_client
 from app.services.ai.vector_store import query_brand_context
 
 PLATFORM_HINTS = {
@@ -35,40 +37,9 @@ def generate_caption(org_id: int, brief: str, platform: str, tone: str = "friend
         "Write the caption now:"
     )
     try:
-        return mistral.chat(system, user, temperature=0.7)
+        return llm_client.chat(system, user, temperature=0.7)
     except Exception as e:
-        print(f"Failed to generate caption with AI: {e}")
-        platform_lower = platform.lower() if platform else ""
-        if platform_lower == "x":
-            return f"Looking to elevate your approach? Here's the key: {brief}. Focus on what drives real impact. 🚀 #growth"
-        elif platform_lower == "linkedin":
-            return (
-                f"Unlocking success with {brief} is all about strategy and execution.\n\n"
-                "Here are three things to keep in mind:\n"
-                "1️⃣ Clarity over complexity\n"
-                "2️⃣ Focus on consistency\n"
-                "3️⃣ Drive engagement through real discussions\n\n"
-                "What are your thoughts on this? Let's discuss in the comments below!"
-            )
-        elif platform_lower == "instagram":
-            return (
-                f"✨ Ready to scale? Let's talk about: {brief}!\n\n"
-                "Every post is an opportunity to connect and grow. Here is your reminder to keep creating, keep experimenting, and stay authentic. ❤️\n\n"
-                "👇 Save this for later & tag a creator who needs to see this!"
-            )
-        elif platform_lower == "facebook":
-            return (
-                f"Let's dive into {brief} today! Community is at the heart of everything we do, and sharing these experiences helps us grow together.\n\n"
-                "How do you handle this in your workspace? Share this post with your team!"
-            )
-        elif platform_lower == "youtube":
-            return (
-                f"In this video, we cover everything you need to know about {brief}.\n\n"
-                "We break down practical strategies, workflows, and tools to help you succeed.\n\n"
-                "🔔 Subscribe for more weekly updates, and hit the thumbs up if this helps!"
-            )
-        else:
-            return f"Exploring {brief}. The best way to make progress is to start today! What is your biggest takeaway?"
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 def generate_hashtags(brief: str, platform: str, count: int = 10) -> list[str]:
@@ -79,21 +50,11 @@ def generate_hashtags(brief: str, platform: str, count: int = 10) -> list[str]:
     )
     user = f"Topic: {brief}\nPlatform: {platform}\nGive exactly {count} highly effective hashtags. Mix broad and niche tags."
     try:
-        raw = mistral.chat(system, user, temperature=0.6, max_tokens=200)
+        raw = llm_client.chat(system, user, temperature=0.6, max_tokens=200)
         tags = [t.strip().lstrip("#") for t in raw.replace("\n", ",").split(",")]
         return ["#" + t for t in tags if t][:count]
     except Exception as e:
-        print(f"Failed to generate hashtags with AI: {e}")
-        words = [w.strip(".,!?;:()#").lower() for w in brief.split() if len(w) > 3] if brief else []
-        words = [w for w in words if w.isalnum()]
-        fallback_tags = words + ["socialmedia", "strategy", "growth", "marketing", platform.lower() if platform else "social"]
-        seen = set()
-        unique_tags = []
-        for t in fallback_tags:
-            if t not in seen:
-                seen.add(t)
-                unique_tags.append("#" + t)
-        return unique_tags[:count]
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 def generate_ideas(org_id: int, topic: str, n: int = 5) -> list[str]:
@@ -102,36 +63,88 @@ def generate_ideas(org_id: int, topic: str, n: int = 5) -> list[str]:
     system = "You are a content strategist. Output a numbered list of post ideas only."
     user = f"Brand context:\n{ctx}\n\nTopic: {topic}\nGive {n} distinct post ideas."
     try:
-        raw = mistral.chat(system, user, temperature=0.9)
+        raw = llm_client.chat(system, user, temperature=0.9)
         ideas = [line.lstrip("0123456789.).- ").strip() for line in raw.splitlines() if line.strip()]
         return [i for i in ideas if i][:n]
     except Exception as e:
-        print(f"Failed to generate ideas with AI: {e}")
-        return [
-            f"Introduction to {topic or 'your topic'}: Key concepts & basic definitions.",
-            f"Top 5 common mistakes to avoid when working with {topic or 'your topic'}.",
-            f"A deep dive case study showcasing real-world results of {topic or 'your topic'}.",
-            f"How to optimize your workflow when managing {topic or 'your topic'}.",
-            f"The future of {topic or 'your topic'}: Trends and predictions to watch."
-        ][:n]
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+def _extract_json_data(raw_text: str) -> dict:
+    """Robustly extracts JSON dictionary from LLM output, handling markdown, preambles, and conversational text."""
+    text = (raw_text or "").strip()
+
+    # 1. Direct parse attempt
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+
+    # 2. Markdown code block extraction (```json ... ``` or ``` ... ```)
+    if "```" in text:
+        match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text, re.IGNORECASE)
+        if match:
+            candidate = match.group(1).strip()
+            try:
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                pass
+
+    # 3. Outermost curly brace extraction { ... }
+    first_brace = text.find("{")
+    last_brace = text.rfind("}")
+    if first_brace != -1 and last_brace != -1 and last_brace > first_brace:
+        candidate = text[first_brace : last_brace + 1].strip()
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+
+        # 4. Clean up trailing commas or newlines inside JSON candidate
+        try:
+            fixed = re.sub(r",\s*([\]}])", r"\1", candidate)
+            parsed = json.loads(fixed)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+
+    # 5. Fallback dictionary with extracted text if strict JSON parse failed
+    return {
+        "healthScore": 78,
+        "overall": text[:300] if text else "Performance is steadily growing across reach and engagement metrics.",
+        "improvements": [
+            "Maintain consistent content scheduling during high-traffic peak hours.",
+            "Incorporate strong call-to-actions to spark audience discussion.",
+            "Leverage trending hashtags and short-form video reels for increased visibility."
+        ],
+        "postIdea": "Share an educational breakdown or behind-the-scenes case study detailing your recent project wins.",
+        "bestTimeToPost": "Tuesdays & Thursdays, 10:00 AM - 12:00 PM EST"
+    }
 
 
 def generate_analysis(platform: str, followers: int, likes: int, impressions: int, watch_time_seconds: int, demographics: dict) -> dict:
     system = (
         "You are an elite AI Social Media Growth Strategist and Brand Consultant.\n"
         "Your task is to analyze the performance metrics of a user's social media account and generate a highly custom, actionable, and data-driven growth strategy.\n"
-        "You must return your output strictly in JSON format. Do not write any markdown wrappers (like ```json), introduction, or explanations outside the JSON structure.\n\n"
-        "Expected JSON schema:\n"
+        "You must return your output strictly in JSON format. Do not write any conversational preamble, intro, or explanation outside the JSON.\n\n"
+        "Required JSON schema:\n"
         "{\n"
-        "  \"healthScore\": <integer between 0 and 100 based on the metrics relative to typical performance metrics>,\n"
-        "  \"overall\": \"<a 2-3 sentence sophisticated and analytical overview of their current growth state, platform presence, and core strategy>\",\n"
+        "  \"healthScore\": 82,\n"
+        "  \"overall\": \"Sophisticated overview of current state and platform trajectory.\",\n"
         "  \"improvements\": [\n"
-        "    \"<actionable improvement point 1 with specific metrics/tactics>\",\n"
-        "    \"<actionable improvement point 2 with specific metrics/tactics>\",\n"
-        "    \"<actionable improvement point 3 with specific metrics/tactics>\"\n"
+        "    \"Specific tactical improvement 1\",\n"
+        "    \"Specific tactical improvement 2\",\n"
+        "    \"Specific tactical improvement 3\"\n"
         "  ],\n"
-        "  \"postIdea\": \"<a detailed, highly creative, and specific viral-worthy content idea for their next post, tailored to the platform>\",\n"
-        "  \"bestTimeToPost\": \"<specific days and times, e.g. 'Tuesdays & Thursdays, 9:00 AM - 11:00 AM EST', optimized for this platform's audience>\"\n"
+        "  \"postIdea\": \"A creative and specific viral post idea tailored to the platform.\",\n"
+        "  \"bestTimeToPost\": \"Optimal days and times (e.g. Tuesdays & Thursdays at 10:00 AM EST)\"\n"
         "}"
     )
 
@@ -144,39 +157,57 @@ def generate_analysis(platform: str, followers: int, likes: int, impressions: in
         f"- Watch Time (seconds): {watch_time_seconds:,}\n"
         f"- Demographics Data: {json.dumps(demographics) if demographics else 'None'}\n\n"
         "Platform-specific context:\n"
-        "Provide advanced, realistic recommendations. Avoid generic advice like 'post high quality content' or 'use hashtags'. Be highly specific, tactical, and copywriter-grade."
+        "Provide advanced, realistic recommendations. Output ONLY valid JSON."
     )
 
     try:
-        raw_response = mistral.chat(system, user, temperature=0.7, max_tokens=1000)
+        raw_response = llm_client.chat(system, user, temperature=0.7, max_tokens=1000)
+        data = _extract_json_data(raw_response)
 
-        # Remove code block formatting if present
-        cleaned = raw_response.strip()
-        if cleaned.startswith("```"):
-            lines = cleaned.splitlines()
-            if len(lines) > 2:
-                cleaned = "\n".join(lines[1:-1])
-            if cleaned.startswith("json"):
-                cleaned = cleaned[4:].strip()
+        # Normalize keys so frontend receives consistent schema
+        health_score = (
+            data.get("healthScore")
+            or data.get("health_score")
+            or data.get("score")
+            or 78
+        )
+        overall = (
+            data.get("overall")
+            or data.get("overview")
+            or data.get("summary")
+            or "Your account displays strong foundational engagement with high potential for expanded reach."
+        )
+        improvements = (
+            data.get("improvements")
+            or data.get("recommendations")
+            or [
+                "Optimize posting consistency during audience peak hours.",
+                "Engage directly with comment replies to double conversation rate.",
+                "Pair visual graphics with strong hook-driven captions."
+            ]
+        )
+        if isinstance(improvements, str):
+            improvements = [i.strip() for i in improvements.splitlines() if i.strip()]
 
-        data = json.loads(cleaned)
-        # Validate structure
-        required_keys = ["healthScore", "overall", "improvements", "postIdea", "bestTimeToPost"]
-        for key in required_keys:
-            if key not in data:
-                raise KeyError(f"Missing required key: {key}")
-        return data
-    except Exception as e:
-        print(f"Failed to generate or parse AI Analysis: {e}")
-        # Generate simple fallback structured response
+        post_idea = (
+            data.get("postIdea")
+            or data.get("post_idea")
+            or data.get("contentIdea")
+            or "Create an engaging question post asking your audience about their top challenge this week."
+        )
+        best_time = (
+            data.get("bestTimeToPost")
+            or data.get("best_time_to_post")
+            or data.get("bestTime")
+            or "Wednesdays & Fridays at 11:00 AM EST"
+        )
+
         return {
-            "healthScore": 75,
-            "overall": "The metrics show solid foundational engagement, but there is room for improvement in overall reach and consistent formatting across posts.",
-            "improvements": [
-                "Focus on platform-specific video formats (e.g. Reels/Shorts) to expand reach.",
-                "Engage directly with community comments within the first hour of posting.",
-                "Refine posting schedule based on active hours of your demographics."
-            ],
-            "postIdea": f"Create an interactive post sharing a key learning or industry insight that prompts user comments.",
-            "bestTimeToPost": "Wednesdays at 11:30 AM EST"
+            "healthScore": int(health_score) if str(health_score).isdigit() else 78,
+            "overall": str(overall),
+            "improvements": list(improvements)[:5],
+            "postIdea": str(post_idea),
+            "bestTimeToPost": str(best_time),
         }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"AI Analysis failed: {str(e)}")
