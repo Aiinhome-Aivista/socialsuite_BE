@@ -1,11 +1,11 @@
 from datetime import datetime, timezone
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, EmailStr
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.database import get_db, SessionLocal
 from app.models import (
     User,
     Organization,
@@ -20,7 +20,7 @@ from app.models import (
     Role,
     LLMConnection,
 )
-from app.core.security import hash_password, verify_password, create_access_token
+from app.core.security import hash_password, verify_password, create_access_token, decode_access_token
 from app.core.deps import get_current_user
 from app.services.publisher import _publish_target, publish_post
 
@@ -95,6 +95,38 @@ def admin_me(admin: User = Depends(get_current_admin)):
         "full_name": admin.full_name,
         "is_superadmin": admin.is_superadmin,
         "created_at": admin.created_at,
+    }
+
+
+@router.get("/health")
+def admin_health(authorization: str = Header(default="")):
+    """Check API and database connectivity without querying User in DB."""
+    if not authorization.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+        )
+    token = authorization.split(" ", 1)[1]
+    payload = decode_access_token(token)
+    if not payload or not payload.get("is_superadmin"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied. Superadmin privileges required.",
+        )
+
+    db_connected = False
+    db = SessionLocal()
+    try:
+        db.execute(text("SELECT 1"))
+        db_connected = True
+    except Exception:
+        db_connected = False
+    finally:
+        db.close()
+
+    return {
+        "api": True,
+        "database": db_connected,
     }
 
 
