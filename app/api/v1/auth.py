@@ -28,6 +28,8 @@ def get_public_auth_config(db: Session = Depends(get_db)):
 
 @router.post("/register", response_model=TokenOut)
 def register(payload: RegisterIn, db: Session = Depends(get_db)):
+    if payload.confirm_password is not None and payload.confirm_password != payload.password:
+        raise HTTPException(status_code=400, detail="Passwords do not match")
     if db.query(User).filter(User.email == payload.email).first():
         raise HTTPException(status_code=400, detail="Email already registered")
 

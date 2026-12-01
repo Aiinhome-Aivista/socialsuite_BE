@@ -7,6 +7,7 @@ import pydantic
 class RegisterIn(BaseModel):
     email: EmailStr
     password: str
+    confirm_password: str | None = None
     full_name: str = ""
     organization_name: str = "My Workspace"
 
