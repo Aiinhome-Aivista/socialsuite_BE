@@ -51,6 +51,11 @@ class AdminResetPasswordIn(BaseModel):
     new_password: str
 
 
+class AdminChangePasswordIn(BaseModel):
+    current_password: str
+    new_password: str
+
+
 # ---------- Auth Endpoints ----------
 @router.post("/login")
 def admin_login(payload: AdminLoginIn, db: Session = Depends(get_db)):
@@ -96,6 +101,33 @@ def admin_me(admin: User = Depends(get_current_admin)):
         "is_superadmin": admin.is_superadmin,
         "created_at": admin.created_at,
     }
+
+
+@router.post("/change-password")
+def change_admin_password(
+    payload: AdminChangePasswordIn,
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    if not verify_password(payload.current_password, admin.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect.",
+        )
+    if len(payload.new_password) < 6:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be at least 6 characters.",
+        )
+    if payload.new_password == payload.current_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from current password.",
+        )
+
+    admin.hashed_password = hash_password(payload.new_password)
+    db.commit()
+    return {"message": "Administrator password updated successfully."}
 
 
 @router.get("/health")
