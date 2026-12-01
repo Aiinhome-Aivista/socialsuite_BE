@@ -136,7 +136,7 @@ class FacebookConnector(BaseConnector):
         return MetricsBundle(followers=followers, likes=total_likes)
 
     def fetch_post_metrics(self, access_token: str, external_id: str, external_post_id: str) -> MetricsBundle | None:
-        with httpx.Client(timeout=20) as c:
+        with httpx.Client(timeout=5) as c:
             r = c.get(f"{GRAPH}/{external_post_id}", params={
                 "access_token": access_token,
                 "fields": "reactions.summary(true),comments.summary(true),shares",

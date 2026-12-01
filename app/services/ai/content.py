@@ -314,7 +314,7 @@ def generate_post_comparison_suggestions(
     )
 
     try:
-        raw_response = mistral.chat(system, user, temperature=0.6, max_tokens=900)
+        raw_response = llm_client.chat(system, user, temperature=0.6, max_tokens=900)
         data = json.loads(_strip_code_fences(raw_response))
         for key in ("comparisonSummary", "metricTrends", "nextPostImprovements", "upcomingPostIdea"):
             if key not in data:
@@ -373,4 +373,160 @@ def generate_post_comparison_suggestions(
                 "traffic": "Include a dedicated call-to-action directing readers to your link or profile bio, and preview the exact benefit they get by clicking.",
             },
             "upcomingPostIdea": f"Share a 3-point breakdown of a key win or lesson for your {platform} audience, attach a clean visual, and end with a direct link + question CTA.",
+        }
+
+
+def _extract_post_signals(post: dict | None) -> dict:
+    """Extract measurable content and timing signals from a serialized post."""
+    if not post:
+        return {}
+    body = (post.get("body") or "").strip()
+    hashtags = [w for w in body.split() if w.startswith("#") and len(w) > 1]
+    pub_at = post.get("published_at") or ""
+    return {
+        "body_preview": body[:240],
+        "char_count": len(body),
+        "word_count": len(body.split()) if body else 0,
+        "hashtag_count": len(hashtags),
+        "has_media": bool(post.get("media")),
+        "media_count": len(post.get("media") or []),
+        "has_link": bool(post.get("link")),
+        "has_question": "?" in body,
+        "published_at": pub_at,
+        "impressions": post.get("impressions", 0),
+        "likes": post.get("likes", 0),
+        "followers": post.get("followers", 0),
+    }
+
+
+def generate_single_post_diagnosis(
+    platform: str,
+    display_name: str,
+    account_metrics: dict,
+    current_post: dict,
+    previous_post: dict | None,
+) -> dict:
+    """Diagnose why a specific post performed better/worse than the previous post and how to recover/improve."""
+    cur_sig = _extract_post_signals(current_post)
+    prev_sig = _extract_post_signals(previous_post)
+
+    imp_diff = cur_sig["impressions"] - prev_sig.get("impressions", 0) if previous_post else 0
+    like_diff = cur_sig["likes"] - prev_sig.get("likes", 0) if previous_post else 0
+    fol_diff = cur_sig["followers"] - prev_sig.get("followers", 0) if previous_post else 0
+
+    if not previous_post:
+        direction = "baseline"
+    elif imp_diff < 0 or like_diff < 0:
+        direction = "down"
+    elif imp_diff > 0 or like_diff > 0:
+        direction = "up"
+    else:
+        direction = "flat"
+
+    system = (
+        "You are an elite Social Media Performance Analyst.\n"
+        "Compare the CURRENT POST directly against the PREVIOUS POST on the same account.\n"
+        "Explain specifically WHY views (impressions), likes, and followers went down or up compared to the previous post "
+        "(using the content, hook, media, hashtags, link, length, and timing differences), and give concrete steps to recover "
+        "previous high views and perform even better next time.\n"
+        "Do not use any emojis in your response.\n"
+        "Return ONLY valid JSON without markdown wrappers or extra text.\n\n"
+        "Expected JSON schema:\n"
+        "{\n"
+        "  \"comparisonSummary\": \"<2-3 sentence diagnosis comparing this post directly to the previous post>\",\n"
+        "  \"whyChanged\": [\n"
+        "    \"<specific reason 1 referencing actual differences between current and previous post>\",\n"
+        "    \"<specific reason 2 referencing actual differences>\"\n"
+        "  ],\n"
+        "  \"howToRecoverAndImprove\": [\n"
+        "    \"<concrete action 1 to regain previous views/likes and beat them>\",\n"
+        "    \"<concrete action 2 for the next post>\"\n"
+        "  ],\n"
+        "  \"nextPostImprovements\": {\n"
+        "    \"followers\": \"<tactic to grow followers based on this post>\",\n"
+        "    \"impressions\": \"<tactic to recover/boost views based on this post>\",\n"
+        "    \"likes\": \"<tactic to increase likes based on this post>\",\n"
+        "    \"traffic\": \"<tactic to drive post & account traffic>\"\n"
+        "  }\n"
+        "}"
+    )
+
+    user = (
+        f"Account: {display_name} ({platform})\n"
+        f"Platform Rules: {PLATFORM_HINTS.get(platform.lower(), '')}\n"
+        f"Account Metrics: {json.dumps(account_metrics)}\n"
+        f"Current Post Signals: {json.dumps(cur_sig)}\n"
+        f"Previous Post Signals: {json.dumps(prev_sig) if previous_post else 'None (this is the first tracked post)'}\n"
+        f"Metric Deltas (Current - Previous): impressions={imp_diff:+}, likes={like_diff:+}, followers={fol_diff:+}\n"
+    )
+
+    try:
+        raw_response = llm_client.chat(system, user, temperature=0.5, max_tokens=900)
+        data = json.loads(_strip_code_fences(raw_response))
+        for key in ("comparisonSummary", "whyChanged", "howToRecoverAndImprove", "nextPostImprovements"):
+            if key not in data:
+                raise KeyError(f"Missing required key: {key}")
+        data["performanceDirection"] = direction
+        return data
+    except Exception as e:
+        print(f"Failed to generate single post diagnosis: {e}")
+        why_changed: list[str] = []
+        recover_steps: list[str] = []
+
+        if previous_post:
+            if imp_diff < 0:
+                summary = (
+                    f"This post received {abs(imp_diff):,} fewer views ({cur_sig['impressions']:,} vs {prev_sig['impressions']:,}) "
+                    f"and {like_diff:+,} likes compared to your previous post on {platform}."
+                )
+            elif imp_diff > 0:
+                summary = (
+                    f"This post outperformed your previous post by +{imp_diff:,} views ({cur_sig['impressions']:,} vs {prev_sig['impressions']:,}) "
+                    f"and {like_diff:+,} likes on {platform}."
+                )
+            else:
+                summary = (
+                    f"This post matched your previous post's views ({cur_sig['impressions']:,}) "
+                    f"with {like_diff:+,} likes on {platform}."
+                )
+
+            if prev_sig.get("has_media") and not cur_sig["has_media"]:
+                why_changed.append("Your previous post included visual media, whereas this post had no media attached, reducing feed stop-rate and algorithmic reach.")
+                recover_steps.append("Attach a strong image, carousel, or short video like your previous post to regain feed distribution.")
+            if prev_sig.get("hashtag_count", 0) > cur_sig["hashtag_count"]:
+                why_changed.append(f"Hashtag discovery dropped ({cur_sig['hashtag_count']} tags vs {prev_sig['hashtag_count']} in the previous post).")
+                recover_steps.append(f"Use {max(3, prev_sig['hashtag_count'])} targeted niche and topic hashtags to restore non-follower discovery.")
+            if prev_sig.get("has_question") and not cur_sig["has_question"]:
+                why_changed.append("The previous post prompted comments with a question, while this post lacked an explicit conversation prompt.")
+                recover_steps.append("End the next post with a direct, easy-to-answer question to trigger early comments and boost views.")
+            if abs(cur_sig["char_count"] - prev_sig.get("char_count", 0)) > 80:
+                if cur_sig["char_count"] < prev_sig.get("char_count", 0):
+                    why_changed.append(f"This caption was noticeably shorter ({cur_sig['char_count']} chars vs {prev_sig['char_count']} chars), leaving less context to hold reader attention.")
+                    recover_steps.append("Expand the body with a 2-3 point takeaway or story structure similar to your higher-performing previous post.")
+                else:
+                    why_changed.append(f"This caption was much longer ({cur_sig['char_count']} chars vs {prev_sig['char_count']} chars), which may have reduced read-through before the hook.")
+                    recover_steps.append("Tighten the opening 2 lines so the core value is visible before any 'See more' truncation.")
+            if not why_changed:
+                why_changed.append("Posting timing, opening hook strength, or early first-hour engagement differed from your previous post.")
+            if not recover_steps:
+                recover_steps.append("Reuse the topic angle and format from your higher-performing previous post with a sharper opening hook and publish at your peak audience hour.")
+        else:
+            summary = (
+                f"This is your baseline tracked post on {display_name} ({platform}) with "
+                f"{cur_sig['impressions']:,} views and {cur_sig['likes']:,} likes."
+            )
+            why_changed.append("No earlier published post is available on this account to compare against yet.")
+            recover_steps.append("Publish a follow-up post with a clear hook, visual media, and a question CTA to establish a comparison benchmark.")
+
+        return {
+            "performanceDirection": direction,
+            "comparisonSummary": summary,
+            "whyChanged": why_changed,
+            "howToRecoverAndImprove": recover_steps,
+            "nextPostImprovements": {
+                "followers": "Include a clear reason to follow (e.g., part 2 of this topic) at the end of your next post.",
+                "impressions": recover_steps[0],
+                "likes": "Pair a relatable insight with a crisp takeaway so readers react within the first hour.",
+                "traffic": "Add a direct link or profile CTA explaining what readers gain by clicking.",
+            },
         }
