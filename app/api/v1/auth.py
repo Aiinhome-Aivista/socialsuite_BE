@@ -36,7 +36,7 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
     user = User(
         email=payload.email,
         hashed_password=hash_password(payload.password),
-        full_name=payload.full_name,
+        full_name=payload.full_name.strip(),
     )
     db.add(user)
     db.flush()  # get user.id
@@ -56,6 +56,13 @@ def login(payload: LoginIn, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.email == payload.email).first()
     if not user or not verify_password(payload.password, user.hashed_password):
         raise HTTPException(status_code=401, detail="Invalid credentials")
+    if user.is_superadmin:
+        raise HTTPException(
+            status_code=403,
+            detail="Administrator accounts must sign in through the Admin Login portal.",
+        )
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="This account has been deactivated.")
     return TokenOut(access_token=create_access_token(str(user.id)))
 
 
@@ -80,8 +87,16 @@ def google_login(payload: GoogleLoginIn, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail="Google token missing email")
 
     user = db.query(User).filter(User.email == email).first()
-    
-    if not user:
+
+    if user:
+        if user.is_superadmin:
+            raise HTTPException(
+                status_code=403,
+                detail="Administrator accounts must sign in through the Admin Login portal.",
+            )
+        if not user.is_active:
+            raise HTTPException(status_code=403, detail="This account has been deactivated.")
+    else:
         # Register new user
         user = User(
             email=email,
