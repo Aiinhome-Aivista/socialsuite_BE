@@ -10,7 +10,6 @@ from urllib.parse import urlencode
 import httpx
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
-from app.config import settings
 from app.services.connectors.base import (
     BaseConnector, TokenBundle, RemoteAccount, MetricsBundle,
 )
@@ -23,7 +22,7 @@ class PinterestConnector(BaseConnector):
     @property
     def api_url(self) -> str:
         cfg = get_platform_config("pinterest")
-        env = (cfg.get("extra") or {}).get("environment") or settings.PINTEREST_ENV
+        env = (cfg.get("extra") or {}).get("environment") or "sandbox"
         return "https://api-sandbox.pinterest.com/v5" if env == "sandbox" else "https://api.pinterest.com/v5"
 
     def authorize_url(self, state: str, code_challenge: str | None = None) -> str:

@@ -14,7 +14,7 @@ class PlatformOAuthConfig(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     platform: Mapped[str] = mapped_column(String(50), unique=True, index=True)
-    # Platforms: facebook, instagram, linkedin, x, youtube, pinterest, google_analytics, google_auth
+    # Platforms: facebook, instagram, linkedin, x, youtube, pinterest, google_auth
 
     client_id: Mapped[str] = mapped_column(String(255), default="")
     client_secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)  # Fernet encrypted

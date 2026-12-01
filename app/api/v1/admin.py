@@ -743,7 +743,6 @@ def delete_llm_connection(
 from app.services.platform_config import (
     get_all_configs_for_admin,
     save_platform_config,
-    seed_configs_from_env,
     get_platform_config,
     SUPPORTED_PLATFORMS,
 )
@@ -820,20 +819,6 @@ def toggle_platform_active(
     db.commit()
     clear_config_cache(plat_key)
     return {"success": True, "platform": plat_key, "is_active": row.is_active}
-
-
-@router.post("/platforms/configs/seed-from-env")
-def seed_platform_configs(
-    admin: User = Depends(get_current_admin),
-    db: Session = Depends(get_db),
-):
-    """One-time migration utility: Copies credentials from .env to the database."""
-    count = seed_configs_from_env(db=db, overwrite=True)
-    return {
-        "success": True,
-        "message": f"Successfully migrated {count} platform credentials from .env to the database.",
-        "count": count,
-    }
 
 
 @router.post("/platforms/configs/{platform}/test")

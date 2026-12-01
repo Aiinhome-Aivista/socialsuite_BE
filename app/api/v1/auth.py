@@ -6,7 +6,6 @@ from app.models import User, Organization, Membership, Role
 from app.core.security import hash_password, verify_password, create_access_token
 from app.core.deps import get_current_user
 from app.schemas.api import RegisterIn, LoginIn, TokenOut, GoogleLoginIn
-from app.config import settings
 from app.services.platform_config import get_platform_config
 
 from google.oauth2 import id_token
@@ -19,10 +18,11 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 def get_public_auth_config(db: Session = Depends(get_db)):
     """Returns public configuration such as google_client_id for frontend OAuth buttons."""
     g_cfg = get_platform_config("google_auth", db=db)
-    client_id = g_cfg.get("client_id") or settings.GOOGLE_CLIENT_ID or ""
+    client_id = g_cfg.get("client_id") or ""
+    enabled = bool(client_id and g_cfg.get("is_active", False))
     return {
-        "google_client_id": client_id,
-        "is_google_auth_enabled": bool(client_id),
+        "google_client_id": client_id if enabled else "",
+        "is_google_auth_enabled": enabled,
     }
 
 
@@ -60,12 +60,14 @@ def login(payload: LoginIn, db: Session = Depends(get_db)):
 @router.post("/google", response_model=TokenOut)
 def google_login(payload: GoogleLoginIn, db: Session = Depends(get_db)):
     g_cfg = get_platform_config("google_auth", db=db)
-    client_id = g_cfg.get("client_id") or settings.GOOGLE_CLIENT_ID
+    client_id = g_cfg.get("client_id") or ""
+    if not g_cfg.get("is_active") or not client_id:
+        raise HTTPException(status_code=400, detail="Google login is not enabled or configured")
     try:
         idinfo = id_token.verify_oauth2_token(
             payload.credential, 
             google_requests.Request(), 
-            client_id if client_id else None,
+            client_id,
             clock_skew_in_seconds=10
         )
     except Exception as e:

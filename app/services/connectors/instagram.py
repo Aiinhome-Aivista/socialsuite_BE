@@ -99,21 +99,19 @@ class InstagramConnector(BaseConnector):
         
         import time
         from urllib.parse import urlparse
-        from app.config import settings
         
         first = media[0]
         is_video = first.get("type") == "video"
         key = "video_url" if is_video else "image_url"
         
         # Instagram requires a public URL. If we are using localhost/relative URLs, 
-        # replace them with the ngrok base URL from settings.
+        # replace them with the public base URL from the database-configured redirect URI.
         url = first["url"]
         parsed_url = urlparse(url)
         if parsed_url.hostname in ("localhost", "127.0.0.1") or not parsed_url.hostname:
             _, _, ig_redir = _get_ig_creds()
-            target_uri = ig_redir or settings.INSTAGRAM_REDIRECT_URI
-            if target_uri:
-                base_parsed = urlparse(target_uri)
+            if ig_redir:
+                base_parsed = urlparse(ig_redir)
                 base_url = f"{base_parsed.scheme}://{base_parsed.netloc}"
                 url = base_url + parsed_url.path
         

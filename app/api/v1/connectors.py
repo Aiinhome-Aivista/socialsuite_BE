@@ -23,6 +23,7 @@ from app.core.pkce import generate_pkce_pair, random_state
 from app.models import User, SocialAccount, Platform, AccountStatus, OAuthState, PostTarget, AnalyticsSnapshot
 from app.schemas.api import ConnectorOut
 from app.services.connectors.registry import get_connector
+from app.services.platform_config import get_platform_config
 
 router = APIRouter(prefix="/connectors", tags=["connectors"])
 
@@ -34,6 +35,18 @@ def authorize(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    cfg = get_platform_config(platform, db=db)
+    if not cfg.get("is_active"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{platform.title()} connector is disabled or not configured in Admin Panel.",
+        )
+    if not cfg.get("client_id") or not cfg.get("redirect_uri"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{platform.title()} OAuth credentials are incomplete in Admin Panel.",
+        )
+
     connector = get_connector(platform)
     state = random_state()
     code_verifier = code_challenge = None

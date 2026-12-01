@@ -1,7 +1,6 @@
 """
-Registry of platform connectors. Facebook, Instagram, LinkedIn, X and YouTube
-are implemented. Pinterest remains a stub — implement it against base.py using
-the others as templates (standard OAuth2, no PKCE).
+Registry of platform connectors. Facebook, Instagram, LinkedIn, X, YouTube,
+and Pinterest are implemented against BaseConnector.
 """
 from app.services.connectors.base import BaseConnector
 from app.services.connectors.facebook import FacebookConnector
@@ -10,7 +9,6 @@ from app.services.connectors.linkedin import LinkedInConnector
 from app.services.connectors.x import XConnector
 from app.services.connectors.youtube import YouTubeConnector
 from app.services.connectors.pinterest import PinterestConnector
-from app.services.connectors.google_analytics import GoogleAnalyticsConnector
 
 
 class _NotImplementedConnector(BaseConnector):
@@ -34,7 +32,6 @@ _REGISTRY: dict[str, BaseConnector] = {
     "x": XConnector(),
     "youtube": YouTubeConnector(),
     "pinterest": PinterestConnector(),
-    "google_analytics": GoogleAnalyticsConnector(),
 }
 
 
