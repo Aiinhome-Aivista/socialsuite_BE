@@ -243,6 +243,7 @@ def _get_account_breakdown_data(
             "platform": account.platform.value,
             "display_name": account.display_name,
             "avatar_url": account.avatar_url,
+            "created_at": account.created_at.isoformat() if account.created_at else None,
             "followers": account_followers,
             "likes": latest_acc_snap.likes if latest_acc_snap else 0,
             "impressions": latest_acc_snap.impressions if latest_acc_snap else 0,
