@@ -18,7 +18,7 @@ import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from app.services.connectors.base import (
-    BaseConnector, TokenBundle, RemoteAccount, MetricsBundle,
+    BaseConnector, TokenBundle, RemoteAccount, MetricsBundle, RemotePost,
 )
 from app.services.platform_config import get_platform_config
 
@@ -197,3 +197,60 @@ class YouTubeConnector(BaseConnector):
                 comments=int(st.get("commentCount", 0)),
                 impressions=int(st.get("viewCount", 0)),
             )
+
+    def fetch_posts(self, access_token: str, external_id: str, limit: int = 25) -> list[RemotePost]:
+        with httpx.Client(timeout=10) as c:
+            search_r = c.get(
+                f"{DATA}/search",
+                params={
+                    "part": "id",
+                    "channelId": external_id,
+                    "type": "video",
+                    "maxResults": min(limit, 50),
+                    "order": "date",
+                },
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            search_r.raise_for_status()
+            video_ids = [
+                item["id"]["videoId"]
+                for item in search_r.json().get("items", [])
+                if item.get("id", {}).get("videoId")
+            ]
+            if not video_ids:
+                return []
+
+            stats_r = c.get(
+                f"{DATA}/videos",
+                params={"part": "snippet,statistics", "id": ",".join(video_ids)},
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            stats_r.raise_for_status()
+            out: list[RemotePost] = []
+            for vid in stats_r.json().get("items", []):
+                sn = vid.get("snippet", {})
+                st = vid.get("statistics", {})
+                pub_str = sn.get("publishedAt")
+                pub_dt = None
+                if pub_str:
+                    try:
+                        pub_dt = datetime.fromisoformat(pub_str.replace("Z", "+00:00")).replace(tzinfo=None)
+                    except ValueError:
+                        pub_dt = None
+                title = sn.get("title", "")
+                desc = sn.get("description", "")
+                body = f"{title}\n\n{desc}".strip() if desc else title
+                thumb = sn.get("thumbnails", {}).get("high", {}).get("url") or sn.get("thumbnails", {}).get("default", {}).get("url")
+                out.append(
+                    RemotePost(
+                        external_post_id=vid["id"],
+                        body=body,
+                        published_at=pub_dt,
+                        link=f"https://www.youtube.com/watch?v={vid['id']}",
+                        media=[{"type": "video", "url": thumb}] if thumb else [],
+                        likes=int(st.get("likeCount", 0)),
+                        comments=int(st.get("commentCount", 0)),
+                        impressions=int(st.get("viewCount", 0)),
+                    )
+                )
+            return out

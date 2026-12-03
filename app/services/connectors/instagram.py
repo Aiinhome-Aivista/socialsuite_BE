@@ -19,7 +19,7 @@ import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from app.services.connectors.base import (
-    BaseConnector, TokenBundle, RemoteAccount, MetricsBundle,
+    BaseConnector, TokenBundle, RemoteAccount, MetricsBundle, RemotePost,
 )
 from app.services.platform_config import get_platform_config
 
@@ -214,4 +214,39 @@ class InstagramConnector(BaseConnector):
             except Exception:
                 pass
             return MetricsBundle(likes=likes, comments=comments, impressions=impressions)
+
+    def fetch_posts(self, access_token: str, external_id: str, limit: int = 25) -> list[RemotePost]:
+        with httpx.Client(timeout=10) as c:
+            r = c.get(
+                f"{GRAPH}/{external_id}/media",
+                params={
+                    "access_token": access_token,
+                    "fields": "id,caption,media_type,media_url,permalink,timestamp,like_count,comments_count",
+                    "limit": limit,
+                },
+            )
+            r.raise_for_status()
+            out: list[RemotePost] = []
+            for item in r.json().get("data", []):
+                ts = item.get("timestamp")
+                pub_dt = None
+                if ts:
+                    try:
+                        pub_dt = datetime.fromisoformat(ts.replace("Z", "+00:00")).replace(tzinfo=None)
+                    except ValueError:
+                        pub_dt = None
+                m_type = (item.get("media_type") or "").lower()
+                media_url = item.get("media_url")
+                out.append(
+                    RemotePost(
+                        external_post_id=item["id"],
+                        body=item.get("caption") or "",
+                        published_at=pub_dt,
+                        link=item.get("permalink"),
+                        media=[{"type": "video" if "video" in m_type else "image", "url": media_url}] if media_url else [],
+                        likes=item.get("like_count", 0),
+                        comments=item.get("comments_count", 0),
+                    )
+                )
+            return out
 
