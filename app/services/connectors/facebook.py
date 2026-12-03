@@ -15,7 +15,7 @@ import httpx
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from app.services.connectors.base import (
-    BaseConnector, TokenBundle, RemoteAccount, MetricsBundle,
+    BaseConnector, TokenBundle, RemoteAccount, MetricsBundle, RemotePost,
 )
 from app.services.platform_config import get_platform_config
 
@@ -160,4 +160,37 @@ class FacebookConnector(BaseConnector):
             except Exception:
                 pass
             return MetricsBundle(likes=likes, comments=comments, shares=shares, impressions=impressions)
+
+    def fetch_posts(self, access_token: str, external_id: str, limit: int = 25) -> list[RemotePost]:
+        with httpx.Client(timeout=10) as c:
+            r = c.get(
+                f"{GRAPH}/{external_id}/posts",
+                params={
+                    "access_token": access_token,
+                    "fields": "id,message,created_time,permalink_url,reactions.summary(true),comments.summary(true),shares",
+                    "limit": limit,
+                },
+            )
+            r.raise_for_status()
+            out: list[RemotePost] = []
+            for p in r.json().get("data", []):
+                ts = p.get("created_time")
+                pub_dt = None
+                if ts:
+                    try:
+                        pub_dt = datetime.fromisoformat(ts.replace("Z", "+00:00")).replace(tzinfo=None)
+                    except ValueError:
+                        pub_dt = None
+                out.append(
+                    RemotePost(
+                        external_post_id=p["id"],
+                        body=p.get("message") or "",
+                        published_at=pub_dt,
+                        link=p.get("permalink_url"),
+                        likes=p.get("reactions", {}).get("summary", {}).get("total_count", 0),
+                        comments=p.get("comments", {}).get("summary", {}).get("total_count", 0),
+                        shares=p.get("shares", {}).get("count", 0),
+                    )
+                )
+            return out
 

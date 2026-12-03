@@ -48,6 +48,19 @@ class MetricsBundle:
     demographics: dict = field(default_factory=dict)
 
 
+@dataclass
+class RemotePost:
+    external_post_id: str
+    body: str = ""
+    published_at: datetime | None = None
+    link: str | None = None
+    media: list[dict] = field(default_factory=list)
+    likes: int = 0
+    comments: int = 0
+    shares: int = 0
+    impressions: int = 0
+
+
 class BaseConnector(ABC):
     platform: str = "base"
     uses_pkce: bool = False   # X sets this True
@@ -71,6 +84,10 @@ class BaseConnector(ABC):
     # Optional: override when the platform supports per-post metrics
     def fetch_post_metrics(self, access_token: str, external_id: str, external_post_id: str) -> MetricsBundle | None:
         return None
+
+    # Optional: override to sync existing posts/videos directly from the platform
+    def fetch_posts(self, access_token: str, external_id: str, limit: int = 25) -> list[RemotePost]:
+        return []
 
     # Optional: override when the platform supports refresh tokens
     def refresh(self, token: TokenBundle) -> TokenBundle:

@@ -9,7 +9,7 @@ from app.core.deps import get_current_user, require_role
 from app.models import (
     User, SocialAccount, AnalyticsSnapshot, Post, Approval,
     ApprovalStatus, PostStatus, Role, PostTarget, TargetStatus,
-    PostMetricSnapshot,
+    PostMetricSnapshot, Membership,
 )
 from app.services.publisher import _ensure_fresh_token
 from app.services.connectors.registry import get_connector
@@ -19,6 +19,122 @@ from app.services.ai.content import (
 )
 
 router = APIRouter(tags=["analytics-approvals"])
+
+_last_post_sync_at: dict[int, datetime] = {}
+
+
+def _is_stale(captured_at: datetime | None, now_utc: datetime, max_age: timedelta) -> bool:
+    """Return True if snapshot is missing, older than max_age, or has a local-time future skew."""
+    if not captured_at:
+        return True
+    snap_utc = captured_at.replace(tzinfo=timezone.utc) if captured_at.tzinfo is None else captured_at
+    return snap_utc < (now_utc - max_age) or snap_utc > (now_utc + timedelta(minutes=1))
+
+
+def _count_published_posts(db: Session, org_id: int, account_id: int) -> int:
+    """Count published PostTargets for a specific social account."""
+    return (
+        db.query(func.count(PostTarget.id))
+        .join(Post, Post.id == PostTarget.post_id)
+        .filter(
+            Post.organization_id == org_id,
+            PostTarget.social_account_id == account_id,
+            PostTarget.status == TargetStatus.published,
+        )
+        .scalar()
+        or 0
+    )
+
+
+def _sync_remote_posts(
+    db: Session,
+    org_id: int,
+    account: SocialAccount,
+    account_followers: int,
+    force: bool = False,
+) -> None:
+    """Import existing posts/videos from the platform API if not already in PostTarget."""
+    now = datetime.now(timezone.utc)
+    last_sync = _last_post_sync_at.get(account.id)
+    if not force and last_sync and (now - last_sync) < timedelta(minutes=5):
+        return
+    _last_post_sync_at[account.id] = now
+
+    try:
+        connector = get_connector(account.platform.value)
+        token = _ensure_fresh_token(db, account, connector)
+        api_token = (account.extra or {}).get("page_access_token") or token
+        remote_posts = connector.fetch_posts(api_token, account.external_id, limit=25)
+    except Exception as e:
+        print(f"Failed to sync remote posts for {account.platform.value} account {account.id}: {e}")
+        return
+
+    if not remote_posts:
+        return
+
+    existing_ext_ids = {
+        row[0]
+        for row in db.query(PostTarget.external_post_id)
+        .filter(
+            PostTarget.social_account_id == account.id,
+            PostTarget.external_post_id.isnot(None),
+        )
+        .all()
+    }
+
+    author_row = (
+        db.query(Membership.user_id)
+        .filter(Membership.organization_id == org_id)
+        .first()
+    )
+    author_id = author_row[0] if author_row else 1
+    now_naive = now.replace(tzinfo=None)
+    added_any = False
+
+    for rp in remote_posts:
+        if not rp.external_post_id or rp.external_post_id in existing_ext_ids:
+            continue
+        existing_ext_ids.add(rp.external_post_id)
+        pub_naive = rp.published_at or now_naive
+        post = Post(
+            organization_id=org_id,
+            author_id=author_id,
+            body=rp.body or "",
+            media=rp.media or [],
+            link=rp.link,
+            status=PostStatus.published,
+            created_at=pub_naive,
+        )
+        db.add(post)
+        db.flush()
+
+        target = PostTarget(
+            post_id=post.id,
+            social_account_id=account.id,
+            platform=account.platform,
+            status=TargetStatus.published,
+            external_post_id=rp.external_post_id,
+            published_at=pub_naive,
+        )
+        db.add(target)
+        db.flush()
+
+        db.add(
+            PostMetricSnapshot(
+                post_target_id=target.id,
+                captured_at=now_naive,
+                followers=account_followers,
+                likes=rp.likes,
+                comments=rp.comments,
+                shares=rp.shares,
+                impressions=rp.impressions,
+            )
+        )
+        added_any = True
+
+    if added_any:
+        db.commit()
+
 
 @router.get("/analytics/summary")
 def analytics_summary(
@@ -32,18 +148,18 @@ def analytics_summary(
     totals = {"followers": 0, "likes": 0, "impressions": 0, "watch_time_seconds": 0}
     
     now = datetime.now(timezone.utc)
-    twelve_hours_ago = now - timedelta(hours=12)
+    max_age = timedelta(minutes=5)
     
     for a in accounts:
         latest = (
             db.query(AnalyticsSnapshot)
             .filter(AnalyticsSnapshot.social_account_id == a.id)
-            .order_by(AnalyticsSnapshot.captured_at.desc())
+            .order_by(AnalyticsSnapshot.id.desc())
             .first()
         )
         
-        # If no snapshot or it's older than 12 hours, try to fetch a new one
-        if not latest or (latest.captured_at.replace(tzinfo=timezone.utc) < twelve_hours_ago):
+        # If no snapshot or it's older than 5 minutes, try to fetch a new one
+        if not latest or _is_stale(latest.captured_at, now, max_age):
             try:
                 connector = get_connector(a.platform.value)
                 token = _ensure_fresh_token(db, a, connector)
@@ -51,6 +167,7 @@ def analytics_summary(
                 
                 new_snapshot = AnalyticsSnapshot(
                     social_account_id=a.id,
+                    captured_at=now.replace(tzinfo=None),
                     followers=metrics.followers,
                     likes=metrics.likes,
                     comments=metrics.comments,
@@ -68,16 +185,8 @@ def analytics_summary(
                 # In production, we'd log this properly
                 print(f"Failed to fetch metrics for {a.platform.value} account {a.id}: {e}")
 
-        posts_count = (
-            db.query(func.count(PostTarget.id))
-            .join(Post, Post.id == PostTarget.post_id)
-            .filter(
-                Post.organization_id == org_id,
-                PostTarget.platform == a.platform,
-                PostTarget.status == TargetStatus.published,
-            )
-            .scalar()
-        )
+        _sync_remote_posts(db, org_id, a, latest.followers if latest else 0)
+        posts_count = _count_published_posts(db, org_id, a.id)
 
         per_account.append({
             "account_id": a.id,
@@ -131,11 +240,14 @@ def _get_account_breakdown_data(
     account_snapshots = (
         db.query(AnalyticsSnapshot)
         .filter(AnalyticsSnapshot.social_account_id == account.id)
-        .order_by(AnalyticsSnapshot.captured_at.desc())
+        .order_by(AnalyticsSnapshot.id.desc())
         .all()
     )
     latest_acc_snap = account_snapshots[0] if account_snapshots else None
     account_followers = latest_acc_snap.followers if latest_acc_snap else 0
+
+    if refresh_live:
+        _sync_remote_posts(db, org_id, account, account_followers)
 
     now = datetime.now(timezone.utc)
     query = (
@@ -158,7 +270,7 @@ def _get_account_breakdown_data(
         .all()
     )
 
-    six_hours_ago = now - timedelta(hours=6)
+    max_age = timedelta(minutes=5)
     connector = None
     token = None
     live_refreshes = 0
@@ -168,24 +280,23 @@ def _get_account_breakdown_data(
         post_snap = (
             db.query(PostMetricSnapshot)
             .filter(PostMetricSnapshot.post_target_id == target.id)
-            .order_by(PostMetricSnapshot.captured_at.desc())
+            .order_by(PostMetricSnapshot.id.desc())
             .first()
         )
 
-        needs_refresh = (
-            not post_snap
-            or post_snap.captured_at.replace(tzinfo=timezone.utc) < six_hours_ago
-        )
+        needs_refresh = not post_snap or _is_stale(post_snap.captured_at, now, max_age)
         if refresh_live and live_refreshes < max_live_refreshes and needs_refresh and target.external_post_id:
             live_refreshes += 1
             try:
                 if connector is None:
                     connector = get_connector(account.platform.value)
                     token = _ensure_fresh_token(db, account, connector)
-                metrics = connector.fetch_post_metrics(token, account.external_id, target.external_post_id)
+                post_token = (account.extra or {}).get("page_access_token") or token
+                metrics = connector.fetch_post_metrics(post_token, account.external_id, target.external_post_id)
                 if metrics is not None:
                     new_snap = PostMetricSnapshot(
                         post_target_id=target.id,
+                        captured_at=now.replace(tzinfo=None),
                         followers=account_followers,
                         likes=metrics.likes,
                         comments=metrics.comments,
@@ -205,9 +316,9 @@ def _get_account_breakdown_data(
             pub_dt = pub_dt.replace(tzinfo=timezone.utc)
 
         followers_val = (
-            post_snap.followers
-            if post_snap and post_snap.followers
-            else _closest_followers(account_snapshots, pub_dt, account_followers)
+            _closest_followers(account_snapshots, pub_dt, account_followers)
+            if account_snapshots
+            else (post_snap.followers if post_snap else account_followers)
         )
 
         posts_out.append({
@@ -219,11 +330,21 @@ def _get_account_breakdown_data(
             "published_at": pub_dt.isoformat() if pub_dt else None,
             "external_post_id": target.external_post_id,
             "followers": followers_val,
+            "followers_gained": 0,
             "impressions": post_snap.impressions if post_snap else 0,
             "likes": post_snap.likes if post_snap else 0,
             "comments": post_snap.comments if post_snap else 0,
             "shares": post_snap.shares if post_snap else 0,
         })
+
+    # Compute per-post follower gain (newest-first, so compare i against older post i+1)
+    for idx in range(len(posts_out)):
+        if idx + 1 < len(posts_out):
+            posts_out[idx]["followers_gained"] = (
+                posts_out[idx]["followers"] - posts_out[idx + 1]["followers"]
+            )
+        else:
+            posts_out[idx]["followers_gained"] = 0
 
     comparison = None
     if len(posts_out) >= 2:
@@ -304,9 +425,9 @@ def _serialize_post_with_metrics(
         pub_dt = pub_dt.replace(tzinfo=timezone.utc)
 
     followers_val = (
-        post_snap.followers
-        if post_snap and post_snap.followers
-        else _closest_followers(account_snapshots, pub_dt, account_followers)
+        _closest_followers(account_snapshots, pub_dt, account_followers)
+        if account_snapshots
+        else (post_snap.followers if post_snap else account_followers)
     )
     return {
         "post_id": post.id,
@@ -353,7 +474,7 @@ def _get_single_post_trends_data(
     account_snapshots = (
         db.query(AnalyticsSnapshot)
         .filter(AnalyticsSnapshot.social_account_id == account.id)
-        .order_by(AnalyticsSnapshot.captured_at.desc())
+        .order_by(AnalyticsSnapshot.id.desc())
         .all()
     )
     latest_acc_snap = account_snapshots[0] if account_snapshots else None
@@ -367,21 +488,20 @@ def _get_single_post_trends_data(
     )
 
     now = datetime.now(timezone.utc)
-    six_hours_ago = now - timedelta(hours=6)
+    max_age = timedelta(minutes=5)
     latest_post_snap = history_snaps[-1] if history_snaps else None
 
-    needs_refresh = (
-        not latest_post_snap
-        or latest_post_snap.captured_at.replace(tzinfo=timezone.utc) < six_hours_ago
-    )
+    needs_refresh = not latest_post_snap or _is_stale(latest_post_snap.captured_at, now, max_age)
     if refresh_live and needs_refresh and target.external_post_id:
         try:
             connector = get_connector(account.platform.value)
             token = _ensure_fresh_token(db, account, connector)
-            metrics = connector.fetch_post_metrics(token, account.external_id, target.external_post_id)
+            post_token = (account.extra or {}).get("page_access_token") or token
+            metrics = connector.fetch_post_metrics(post_token, account.external_id, target.external_post_id)
             if metrics is not None:
                 new_snap = PostMetricSnapshot(
                     post_target_id=target.id,
+                    captured_at=now.replace(tzinfo=None),
                     followers=account_followers,
                     likes=metrics.likes,
                     comments=metrics.comments,
