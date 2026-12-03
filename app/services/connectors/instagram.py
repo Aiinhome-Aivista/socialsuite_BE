@@ -45,7 +45,7 @@ class InstagramConnector(BaseConnector):
             "redirect_uri": redirect_uri,
             "state": state,
             "scope": (
-                "instagram_basic,instagram_content_publish,"
+                "instagram_basic,instagram_content_publish,instagram_manage_insights,"
                 "pages_show_list,pages_read_engagement,business_management"
             ),
         }
@@ -197,17 +197,20 @@ class InstagramConnector(BaseConnector):
 
             impressions = 0
             try:
-                ins = c.get(f"{GRAPH}/{external_post_id}/insights", params={
-                    "access_token": access_token,
-                    "metric": "impressions,reach",
-                })
-                if ins.status_code == 200:
-                    for item in ins.json().get("data", []):
-                        if item.get("name") == "impressions" and item.get("values"):
-                            impressions = item["values"][0].get("value", 0)
+                for metric_pair in ("views,reach", "impressions,reach"):
+                    ins = c.get(f"{GRAPH}/{external_post_id}/insights", params={
+                        "access_token": access_token,
+                        "metric": metric_pair,
+                    })
+                    if ins.status_code == 200:
+                        for item in ins.json().get("data", []):
+                            if item.get("name") in ("views", "impressions") and item.get("values"):
+                                impressions = item["values"][0].get("value", 0)
+                                break
+                            if item.get("name") == "reach" and item.get("values") and not impressions:
+                                impressions = item["values"][0].get("value", 0)
+                        if impressions:
                             break
-                        if item.get("name") == "reach" and item.get("values") and not impressions:
-                            impressions = item["values"][0].get("value", 0)
             except Exception:
                 pass
             return MetricsBundle(likes=likes, comments=comments, impressions=impressions)

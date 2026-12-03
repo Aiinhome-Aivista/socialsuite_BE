@@ -20,6 +20,14 @@ from app.services.ai.content import (
 
 router = APIRouter(tags=["analytics-approvals"])
 
+def _is_stale(captured_at: datetime | None, now_utc: datetime, max_age: timedelta) -> bool:
+    """Return True if snapshot is missing, older than max_age, or has a local-time future skew."""
+    if not captured_at:
+        return True
+    snap_utc = captured_at.replace(tzinfo=timezone.utc) if captured_at.tzinfo is None else captured_at
+    return snap_utc < (now_utc - max_age) or snap_utc > (now_utc + timedelta(minutes=1))
+
+
 @router.get("/analytics/summary")
 def analytics_summary(
     org_id: int,
@@ -32,18 +40,18 @@ def analytics_summary(
     totals = {"followers": 0, "likes": 0, "impressions": 0, "watch_time_seconds": 0}
     
     now = datetime.now(timezone.utc)
-    twelve_hours_ago = now - timedelta(hours=12)
+    max_age = timedelta(minutes=5)
     
     for a in accounts:
         latest = (
             db.query(AnalyticsSnapshot)
             .filter(AnalyticsSnapshot.social_account_id == a.id)
-            .order_by(AnalyticsSnapshot.captured_at.desc())
+            .order_by(AnalyticsSnapshot.id.desc())
             .first()
         )
         
-        # If no snapshot or it's older than 12 hours, try to fetch a new one
-        if not latest or (latest.captured_at.replace(tzinfo=timezone.utc) < twelve_hours_ago):
+        # If no snapshot or it's older than 5 minutes, try to fetch a new one
+        if not latest or _is_stale(latest.captured_at, now, max_age):
             try:
                 connector = get_connector(a.platform.value)
                 token = _ensure_fresh_token(db, a, connector)
@@ -51,6 +59,7 @@ def analytics_summary(
                 
                 new_snapshot = AnalyticsSnapshot(
                     social_account_id=a.id,
+                    captured_at=now.replace(tzinfo=None),
                     followers=metrics.followers,
                     likes=metrics.likes,
                     comments=metrics.comments,
@@ -131,7 +140,7 @@ def _get_account_breakdown_data(
     account_snapshots = (
         db.query(AnalyticsSnapshot)
         .filter(AnalyticsSnapshot.social_account_id == account.id)
-        .order_by(AnalyticsSnapshot.captured_at.desc())
+        .order_by(AnalyticsSnapshot.id.desc())
         .all()
     )
     latest_acc_snap = account_snapshots[0] if account_snapshots else None
@@ -158,7 +167,7 @@ def _get_account_breakdown_data(
         .all()
     )
 
-    six_hours_ago = now - timedelta(hours=6)
+    max_age = timedelta(minutes=5)
     connector = None
     token = None
     live_refreshes = 0
@@ -168,14 +177,11 @@ def _get_account_breakdown_data(
         post_snap = (
             db.query(PostMetricSnapshot)
             .filter(PostMetricSnapshot.post_target_id == target.id)
-            .order_by(PostMetricSnapshot.captured_at.desc())
+            .order_by(PostMetricSnapshot.id.desc())
             .first()
         )
 
-        needs_refresh = (
-            not post_snap
-            or post_snap.captured_at.replace(tzinfo=timezone.utc) < six_hours_ago
-        )
+        needs_refresh = not post_snap or _is_stale(post_snap.captured_at, now, max_age)
         if refresh_live and live_refreshes < max_live_refreshes and needs_refresh and target.external_post_id:
             live_refreshes += 1
             try:
@@ -186,6 +192,7 @@ def _get_account_breakdown_data(
                 if metrics is not None:
                     new_snap = PostMetricSnapshot(
                         post_target_id=target.id,
+                        captured_at=now.replace(tzinfo=None),
                         followers=account_followers,
                         likes=metrics.likes,
                         comments=metrics.comments,
@@ -205,9 +212,9 @@ def _get_account_breakdown_data(
             pub_dt = pub_dt.replace(tzinfo=timezone.utc)
 
         followers_val = (
-            post_snap.followers
-            if post_snap and post_snap.followers
-            else _closest_followers(account_snapshots, pub_dt, account_followers)
+            _closest_followers(account_snapshots, pub_dt, account_followers)
+            if account_snapshots
+            else (post_snap.followers if post_snap else account_followers)
         )
 
         posts_out.append({
@@ -219,11 +226,21 @@ def _get_account_breakdown_data(
             "published_at": pub_dt.isoformat() if pub_dt else None,
             "external_post_id": target.external_post_id,
             "followers": followers_val,
+            "followers_gained": 0,
             "impressions": post_snap.impressions if post_snap else 0,
             "likes": post_snap.likes if post_snap else 0,
             "comments": post_snap.comments if post_snap else 0,
             "shares": post_snap.shares if post_snap else 0,
         })
+
+    # Compute per-post follower gain (newest-first, so compare i against older post i+1)
+    for idx in range(len(posts_out)):
+        if idx + 1 < len(posts_out):
+            posts_out[idx]["followers_gained"] = (
+                posts_out[idx]["followers"] - posts_out[idx + 1]["followers"]
+            )
+        else:
+            posts_out[idx]["followers_gained"] = 0
 
     comparison = None
     if len(posts_out) >= 2:
@@ -303,9 +320,9 @@ def _serialize_post_with_metrics(
         pub_dt = pub_dt.replace(tzinfo=timezone.utc)
 
     followers_val = (
-        post_snap.followers
-        if post_snap and post_snap.followers
-        else _closest_followers(account_snapshots, pub_dt, account_followers)
+        _closest_followers(account_snapshots, pub_dt, account_followers)
+        if account_snapshots
+        else (post_snap.followers if post_snap else account_followers)
     )
     return {
         "post_id": post.id,
@@ -352,7 +369,7 @@ def _get_single_post_trends_data(
     account_snapshots = (
         db.query(AnalyticsSnapshot)
         .filter(AnalyticsSnapshot.social_account_id == account.id)
-        .order_by(AnalyticsSnapshot.captured_at.desc())
+        .order_by(AnalyticsSnapshot.id.desc())
         .all()
     )
     latest_acc_snap = account_snapshots[0] if account_snapshots else None
@@ -366,13 +383,10 @@ def _get_single_post_trends_data(
     )
 
     now = datetime.now(timezone.utc)
-    six_hours_ago = now - timedelta(hours=6)
+    max_age = timedelta(minutes=5)
     latest_post_snap = history_snaps[-1] if history_snaps else None
 
-    needs_refresh = (
-        not latest_post_snap
-        or latest_post_snap.captured_at.replace(tzinfo=timezone.utc) < six_hours_ago
-    )
+    needs_refresh = not latest_post_snap or _is_stale(latest_post_snap.captured_at, now, max_age)
     if refresh_live and needs_refresh and target.external_post_id:
         try:
             connector = get_connector(account.platform.value)
@@ -381,6 +395,7 @@ def _get_single_post_trends_data(
             if metrics is not None:
                 new_snap = PostMetricSnapshot(
                     post_target_id=target.id,
+                    captured_at=now.replace(tzinfo=None),
                     followers=account_followers,
                     likes=metrics.likes,
                     comments=metrics.comments,
