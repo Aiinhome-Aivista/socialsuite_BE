@@ -18,8 +18,8 @@ class _NotImplementedConnector(BaseConnector):
     def _todo(self):
         raise NotImplementedError(f"{self.platform} connector not implemented yet")
 
-    def authorize_url(self, state, code_challenge=None): self._todo()
-    def exchange_code(self, code, code_verifier=None): self._todo()
+    def authorize_url(self, state, code_challenge=None, redirect_uri=None): self._todo()
+    def exchange_code(self, code, code_verifier=None, redirect_uri=None): self._todo()
     def fetch_accounts(self, token): self._todo()
     def publish(self, access_token, external_id, body, media, link): self._todo()
     def fetch_metrics(self, access_token, external_id): self._todo()

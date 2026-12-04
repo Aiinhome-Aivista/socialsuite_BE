@@ -25,18 +25,28 @@ class PinterestConnector(BaseConnector):
         env = (cfg.get("extra") or {}).get("environment") or "sandbox"
         return "https://api-sandbox.pinterest.com/v5" if env == "sandbox" else "https://api.pinterest.com/v5"
 
-    def authorize_url(self, state: str, code_challenge: str | None = None) -> str:
+    def authorize_url(
+        self,
+        state: str,
+        code_challenge: str | None = None,
+        redirect_uri: str | None = None,
+    ) -> str:
         cfg = get_platform_config("pinterest")
         params = {
             "client_id": cfg["client_id"],
-            "redirect_uri": cfg["redirect_uri"],
+            "redirect_uri": redirect_uri or cfg["redirect_uri"],
             "response_type": "code",
             "scope": "boards:read,boards:write,pins:read,pins:write,user_accounts:read,video:write",
             "state": state,
         }
         return "https://www.pinterest.com/oauth/?" + urlencode(params)
 
-    def exchange_code(self, code: str, code_verifier: str | None = None) -> TokenBundle:
+    def exchange_code(
+        self,
+        code: str,
+        code_verifier: str | None = None,
+        redirect_uri: str | None = None,
+    ) -> TokenBundle:
         cfg = get_platform_config("pinterest")
         auth_string = f"{cfg['client_id']}:{cfg['client_secret']}"
         auth_header = base64.b64encode(auth_string.encode()).decode()
@@ -48,7 +58,7 @@ class PinterestConnector(BaseConnector):
             }, data={
                 "grant_type": "authorization_code",
                 "code": code,
-                "redirect_uri": cfg["redirect_uri"],
+                "redirect_uri": redirect_uri or cfg["redirect_uri"],
             })
             r.raise_for_status()
             data = r.json()

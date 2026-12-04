@@ -12,9 +12,10 @@ from contextlib import asynccontextmanager
 async def lifespan(app: FastAPI):
     # Ensure all tables exist (including llm_connections) and auto-seed admin
     try:
-        from app.database import engine, Base, SessionLocal
+        from app.database import engine, Base, SessionLocal, ensure_schema_updates
         import app.models  # load models
         Base.metadata.create_all(bind=engine)
+        ensure_schema_updates()
         
         from app.models import User
         from app.core.security import hash_password

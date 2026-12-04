@@ -816,6 +816,7 @@ class PlatformConfigIn(BaseModel):
     client_id: str = ""
     client_secret: Optional[str] = None
     redirect_uri: Optional[str] = ""
+    redirect_uris: Optional[list[str]] = None
     extra: Optional[dict] = None
     is_active: bool = True
 
@@ -850,15 +851,19 @@ def update_platform_config(
         client_id=payload.client_id,
         client_secret=payload.client_secret,
         redirect_uri=payload.redirect_uri or "",
+        redirect_uris=payload.redirect_uris,
         extra=payload.extra,
         is_active=payload.is_active,
     )
+    all_uris = (saved.extra or {}).get("redirect_uris") or ([saved.redirect_uri] if saved.redirect_uri else [])
     return {
         "success": True,
         "message": f"{platform.title()} configuration updated successfully.",
         "platform": saved.platform,
         "is_active": saved.is_active,
         "has_secret": bool(saved.client_secret_enc),
+        "redirect_uri": saved.redirect_uri,
+        "redirect_uris": all_uris,
     }
 
 
@@ -900,8 +905,13 @@ def test_platform_config(
         issues.append("Client ID / App ID is missing.")
     if not cfg.get("client_secret") and plat_key != "google_auth":
         issues.append("Client Secret is missing.")
-    if not cfg.get("redirect_uri") and plat_key != "google_auth":
-        issues.append("Redirect URI / Callback URL is missing.")
+    uris = cfg.get("redirect_uris") or ([cfg["redirect_uri"]] if cfg.get("redirect_uri") else [])
+    if not uris and plat_key != "google_auth":
+        issues.append("At least one Redirect URI / Callback URL is required.")
+    elif plat_key != "google_auth":
+        invalid_uris = [u for u in uris if not (u.startswith("http://") or u.startswith("https://"))]
+        if invalid_uris:
+            issues.append(f"Invalid Redirect URI format: {', '.join(invalid_uris)}.")
 
     if issues:
         return {

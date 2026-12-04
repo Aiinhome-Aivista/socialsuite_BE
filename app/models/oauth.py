@@ -20,4 +20,6 @@ class OAuthState(Base):
     organization_id: Mapped[int] = mapped_column(Integer)
     user_id: Mapped[int] = mapped_column(Integer)
     code_verifier: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    redirect_uri: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    frontend_origin: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

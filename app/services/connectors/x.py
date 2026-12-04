@@ -36,12 +36,17 @@ class XConnector(BaseConnector):
         raw = f"{client_id}:{client_secret}".encode()
         return {"Authorization": "Basic " + base64.b64encode(raw).decode()}
 
-    def authorize_url(self, state: str, code_challenge: str | None = None) -> str:
+    def authorize_url(
+        self,
+        state: str,
+        code_challenge: str | None = None,
+        redirect_uri: str | None = None,
+    ) -> str:
         cfg = get_platform_config("x")
         params = {
             "response_type": "code",
             "client_id": cfg["client_id"],
-            "redirect_uri": cfg["redirect_uri"],
+            "redirect_uri": redirect_uri or cfg["redirect_uri"],
             "scope": "tweet.read tweet.write users.read offline.access",
             "state": state,
             "code_challenge": code_challenge or "",
@@ -49,13 +54,18 @@ class XConnector(BaseConnector):
         }
         return f"{AUTH}?{urlencode(params)}"
 
-    def exchange_code(self, code: str, code_verifier: str | None = None) -> TokenBundle:
+    def exchange_code(
+        self,
+        code: str,
+        code_verifier: str | None = None,
+        redirect_uri: str | None = None,
+    ) -> TokenBundle:
         cfg = get_platform_config("x")
         with httpx.Client(timeout=30) as c:
             r = c.post(TOKEN, data={
                 "grant_type": "authorization_code",
                 "code": code,
-                "redirect_uri": cfg["redirect_uri"],
+                "redirect_uri": redirect_uri or cfg["redirect_uri"],
                 "code_verifier": code_verifier or "",
                 "client_id": cfg["client_id"],
             }, headers={

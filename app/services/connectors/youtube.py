@@ -35,11 +35,16 @@ SCOPES = (
 class YouTubeConnector(BaseConnector):
     platform = "youtube"
 
-    def authorize_url(self, state: str, code_challenge: str | None = None) -> str:
+    def authorize_url(
+        self,
+        state: str,
+        code_challenge: str | None = None,
+        redirect_uri: str | None = None,
+    ) -> str:
         cfg = get_platform_config("youtube")
         params = {
             "client_id": cfg["client_id"],
-            "redirect_uri": cfg["redirect_uri"],
+            "redirect_uri": redirect_uri or cfg["redirect_uri"],
             "response_type": "code",
             "scope": SCOPES,
             "access_type": "offline",   # get a refresh token
@@ -48,14 +53,19 @@ class YouTubeConnector(BaseConnector):
         }
         return f"{AUTH}?{urlencode(params)}"
 
-    def exchange_code(self, code: str, code_verifier: str | None = None) -> TokenBundle:
+    def exchange_code(
+        self,
+        code: str,
+        code_verifier: str | None = None,
+        redirect_uri: str | None = None,
+    ) -> TokenBundle:
         cfg = get_platform_config("youtube")
         with httpx.Client(timeout=30) as c:
             r = c.post(TOKEN, data={
                 "code": code,
                 "client_id": cfg["client_id"],
                 "client_secret": cfg["client_secret"],
-                "redirect_uri": cfg["redirect_uri"],
+                "redirect_uri": redirect_uri or cfg["redirect_uri"],
                 "grant_type": "authorization_code",
             })
             r.raise_for_status()

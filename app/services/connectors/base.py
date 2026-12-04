@@ -66,10 +66,20 @@ class BaseConnector(ABC):
     uses_pkce: bool = False   # X sets this True
 
     @abstractmethod
-    def authorize_url(self, state: str, code_challenge: str | None = None) -> str: ...
+    def authorize_url(
+        self,
+        state: str,
+        code_challenge: str | None = None,
+        redirect_uri: str | None = None,
+    ) -> str: ...
 
     @abstractmethod
-    def exchange_code(self, code: str, code_verifier: str | None = None) -> TokenBundle: ...
+    def exchange_code(
+        self,
+        code: str,
+        code_verifier: str | None = None,
+        redirect_uri: str | None = None,
+    ) -> TokenBundle: ...
 
     @abstractmethod
     def fetch_accounts(self, token: TokenBundle) -> list[RemoteAccount]: ...

@@ -38,11 +38,16 @@ def _get_ig_creds():
 class InstagramConnector(BaseConnector):
     platform = "instagram"
 
-    def authorize_url(self, state: str, code_challenge: str | None = None) -> str:
-        client_id, _, redirect_uri = _get_ig_creds()
+    def authorize_url(
+        self,
+        state: str,
+        code_challenge: str | None = None,
+        redirect_uri: str | None = None,
+    ) -> str:
+        client_id, _, default_redirect_uri = _get_ig_creds()
         params = {
             "client_id": client_id,
-            "redirect_uri": redirect_uri,
+            "redirect_uri": redirect_uri or default_redirect_uri,
             "state": state,
             "scope": (
                 "instagram_basic,instagram_content_publish,instagram_manage_insights,"
@@ -51,13 +56,18 @@ class InstagramConnector(BaseConnector):
         }
         return "https://www.facebook.com/v21.0/dialog/oauth?" + urlencode(params)
 
-    def exchange_code(self, code: str, code_verifier: str | None = None) -> TokenBundle:
-        client_id, client_secret, redirect_uri = _get_ig_creds()
+    def exchange_code(
+        self,
+        code: str,
+        code_verifier: str | None = None,
+        redirect_uri: str | None = None,
+    ) -> TokenBundle:
+        client_id, client_secret, default_redirect_uri = _get_ig_creds()
         with httpx.Client(timeout=30) as c:
             r = c.get(f"{GRAPH}/oauth/access_token", params={
                 "client_id": client_id,
                 "client_secret": client_secret,
-                "redirect_uri": redirect_uri,
+                "redirect_uri": redirect_uri or default_redirect_uri,
                 "code": code,
             })
             r.raise_for_status()

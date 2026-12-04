@@ -1,5 +1,5 @@
 import logging
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Tuple
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
@@ -41,6 +41,32 @@ def mask_secret(secret: Optional[str]) -> str:
     return "•" * 8 + secret[-4:]
 
 
+def normalize_redirect_uris(
+    redirect_uri: str = "",
+    redirect_uris: Optional[List[str]] = None,
+) -> Tuple[str, List[str]]:
+    """
+    Normalizes primary redirect_uri and a deduplicated list of redirect_uris.
+    Ensures the primary redirect_uri is always included in the list.
+    """
+    seen: set[str] = set()
+    cleaned: List[str] = []
+    for raw in (redirect_uris or []):
+        uri = (raw or "").strip()
+        if uri and uri not in seen:
+            seen.add(uri)
+            cleaned.append(uri)
+
+    primary = (redirect_uri or "").strip()
+    if primary:
+        if primary not in seen:
+            cleaned.insert(0, primary)
+    elif cleaned:
+        primary = cleaned[0]
+
+    return primary, cleaned
+
+
 def get_platform_config(platform: str, db: Optional[Session] = None) -> Dict[str, Any]:
     """
     Retrieves the active OAuth credentials for a platform from database.
@@ -65,6 +91,7 @@ def get_platform_config(platform: str, db: Optional[Session] = None) -> Dict[str
         "client_id": "",
         "client_secret": "",
         "redirect_uri": "",
+        "redirect_uris": [],
         "extra": {},
         "is_active": False,
         "has_secret": False,
@@ -81,12 +108,19 @@ def get_platform_config(platform: str, db: Optional[Session] = None) -> Dict[str
                     except Exception as e:
                         logger.error(f"Failed to decrypt secret for {plat_key}: {e}")
 
+                extra_dict = dict(row.extra or {})
+                primary_uri, all_uris = normalize_redirect_uris(
+                    row.redirect_uri or "",
+                    extra_dict.get("redirect_uris"),
+                )
+
                 config_data = {
                     "platform": plat_key,
                     "client_id": row.client_id or "",
                     "client_secret": secret,
-                    "redirect_uri": row.redirect_uri or "",
-                    "extra": row.extra or {},
+                    "redirect_uri": primary_uri,
+                    "redirect_uris": all_uris,
+                    "extra": extra_dict,
                     "is_active": row.is_active,
                     "has_secret": bool(secret),
                 }
@@ -109,6 +143,7 @@ def save_platform_config(
     redirect_uri: str = "",
     extra: Optional[dict] = None,
     is_active: bool = True,
+    redirect_uris: Optional[List[str]] = None,
 ) -> PlatformOAuthConfig:
     """
     Saves or updates the configuration for a platform in the database.
@@ -121,11 +156,19 @@ def save_platform_config(
         row = PlatformOAuthConfig(platform=plat_key)
         db.add(row)
 
-    row.client_id = client_id.strip() if client_id else ""
-    row.redirect_uri = redirect_uri.strip() if redirect_uri else ""
-    row.is_active = is_active
+    existing_extra = dict(row.extra or {})
+    source_uris = redirect_uris if redirect_uris is not None else existing_extra.get("redirect_uris")
+    primary_uri, all_uris = normalize_redirect_uris(redirect_uri, source_uris)
+
+    merged_extra = dict(existing_extra)
     if extra is not None:
-        row.extra = extra
+        merged_extra.update(extra)
+    merged_extra["redirect_uris"] = all_uris
+
+    row.client_id = client_id.strip() if client_id else ""
+    row.redirect_uri = primary_uri
+    row.is_active = is_active
+    row.extra = merged_extra
 
     # Update secret only if explicitly provided
     if client_secret is not None and client_secret.strip():
@@ -154,13 +197,19 @@ def get_all_configs_for_admin(db: Session) -> List[Dict[str, Any]]:
                     secret = decrypt_token(row.client_secret_enc)
                 except Exception:
                     secret = ""
+            extra_dict = dict(row.extra or {})
+            primary_uri, all_uris = normalize_redirect_uris(
+                row.redirect_uri or "",
+                extra_dict.get("redirect_uris"),
+            )
             result.append({
                 "platform": plat,
                 "client_id": row.client_id or "",
                 "has_secret": bool(row.client_secret_enc),
                 "client_secret_masked": mask_secret(secret),
-                "redirect_uri": row.redirect_uri or "",
-                "extra": row.extra or {},
+                "redirect_uri": primary_uri,
+                "redirect_uris": all_uris,
+                "extra": extra_dict,
                 "is_active": row.is_active,
                 "source": "database",
                 "updated_at": row.updated_at.isoformat() if row.updated_at else None,
@@ -172,6 +221,7 @@ def get_all_configs_for_admin(db: Session) -> List[Dict[str, Any]]:
                 "has_secret": False,
                 "client_secret_masked": "",
                 "redirect_uri": "",
+                "redirect_uris": [],
                 "extra": {},
                 "is_active": False,
                 "source": "empty",
