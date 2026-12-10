@@ -188,10 +188,18 @@ def analytics_summary(
         _sync_remote_posts(db, org_id, a, latest.followers if latest else 0)
         posts_count = _count_published_posts(db, org_id, a.id)
 
+        extra = a.extra or {}
         per_account.append({
             "account_id": a.id,
             "platform": a.platform.value,
+            "external_id": a.external_id,
             "display_name": a.display_name,
+            "avatar_url": a.avatar_url,
+            "status": a.status.value,
+            "account_email": extra.get("account_email", ""),
+            "label": extra.get("label", ""),
+            "auth_type": extra.get("auth_type", "oauth"),
+            "created_at": a.created_at.isoformat() if a.created_at else None,
             "followers": latest.followers if latest else 0,
             "likes": latest.likes if latest else 0,
             "impressions": latest.impressions if latest else 0,

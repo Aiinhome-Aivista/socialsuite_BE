@@ -30,6 +30,7 @@ class FacebookConnector(BaseConnector):
         state: str,
         code_challenge: str | None = None,
         redirect_uri: str | None = None,
+        mode: str | None = None,
     ) -> str:
         cfg = get_platform_config("facebook")
         params = {
@@ -38,6 +39,8 @@ class FacebookConnector(BaseConnector):
             "state": state,
             "scope": "pages_show_list,pages_manage_posts,pages_read_engagement,read_insights",
         }
+        if mode in ("rerequest", "reauthenticate"):
+            params["auth_type"] = mode
         return "https://www.facebook.com/v21.0/dialog/oauth?" + urlencode(params)
 
     def exchange_code(
@@ -62,22 +65,28 @@ class FacebookConnector(BaseConnector):
         return TokenBundle(access_token=data["access_token"], expires_at=expires)
 
     def fetch_accounts(self, token: TokenBundle) -> list[RemoteAccount]:
-        with httpx.Client(timeout=30) as c:
-            r = c.get(f"{GRAPH}/me/accounts", params={
-                "access_token": token.access_token,
-                "fields": "id,name,picture,access_token",
-            })
-            r.raise_for_status()
-            pages = r.json().get("data", [])
         out = []
-        for p in pages:
-            out.append(RemoteAccount(
-                external_id=p["id"],
-                display_name=p.get("name", ""),
-                avatar_url=p.get("picture", {}).get("data", {}).get("url", ""),
-                # Page access token is what we actually publish with
-                extra={"page_access_token": p.get("access_token", "")},
-            ))
+        next_url: str | None = f"{GRAPH}/me/accounts"
+        params: dict | None = {
+            "access_token": token.access_token,
+            "fields": "id,name,picture,access_token",
+            "limit": 100,
+        }
+        with httpx.Client(timeout=30) as c:
+            while next_url:
+                r = c.get(next_url, params=params)
+                r.raise_for_status()
+                body = r.json()
+                for p in body.get("data", []):
+                    out.append(RemoteAccount(
+                        external_id=p["id"],
+                        display_name=p.get("name", ""),
+                        avatar_url=p.get("picture", {}).get("data", {}).get("url", ""),
+                        # Page access token is what we actually publish with
+                        extra={"page_access_token": p.get("access_token", "")},
+                    ))
+                next_url = body.get("paging", {}).get("next")
+                params = None
         return out
 
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=1, max=8))

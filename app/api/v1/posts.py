@@ -1,16 +1,62 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
 from app.core.deps import get_current_user, require_role
-from app.models import User, Post, PostTarget, PostStatus, Platform, Role
-from app.schemas.api import PostIn, PostOut
+from app.models import User, Post, PostTarget, PostStatus, Platform, Role, SocialAccount
+from app.schemas.api import PostIn, PostOut, PostTargetOut
 from app.services.scheduler import schedule_post, cancel_scheduled_post
 from app.services.publisher import publish_post
 
 router = APIRouter(prefix="/posts", tags=["posts"])
+
+
+def _serialize_posts(posts: list[Post], db: Session) -> list[PostOut]:
+    account_ids = {
+        t.social_account_id
+        for p in posts
+        for t in (p.targets or [])
+        if t.social_account_id
+    }
+    account_map: dict[int, str] = {}
+    if account_ids:
+        rows = (
+            db.query(SocialAccount.id, SocialAccount.display_name)
+            .filter(SocialAccount.id.in_(account_ids))
+            .all()
+        )
+        account_map = {row[0]: row[1] for row in rows}
+
+    out: list[PostOut] = []
+    for p in posts:
+        targets_out = [
+            PostTargetOut(
+                id=t.id,
+                social_account_id=t.social_account_id,
+                platform=t.platform.value,
+                account_name=account_map.get(t.social_account_id, ""),
+                status=t.status.value,
+                external_post_id=t.external_post_id,
+                error=t.error,
+                published_at=t.published_at,
+            )
+            for t in (p.targets or [])
+        ]
+        out.append(
+            PostOut(
+                id=p.id,
+                body=p.body,
+                media=p.media or [],
+                link=p.link,
+                status=p.status.value,
+                scheduled_at=p.scheduled_at,
+                created_at=p.created_at,
+                targets=targets_out,
+            )
+        )
+    return out
 
 
 @router.post("", response_model=PostOut)
@@ -43,7 +89,7 @@ def create_post(
     if payload.scheduled_at:
         schedule_post(post.id, payload.scheduled_at)
 
-    return post
+    return _serialize_posts([post], db)[0]
 
 
 @router.get("", response_model=list[PostOut])
@@ -52,12 +98,14 @@ def list_posts(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return (
+    posts = (
         db.query(Post)
+        .options(joinedload(Post.targets))
         .filter(Post.organization_id == org_id)
         .order_by(Post.created_at.desc())
         .all()
     )
+    return _serialize_posts(posts, db)
 
 
 @router.post("/{post_id}/publish", response_model=PostOut)
@@ -72,7 +120,7 @@ def publish_now(
     cancel_scheduled_post(post.id)
     publish_post(post.id)        # synchronous for the starter; move to background for scale
     db.refresh(post)
-    return post
+    return _serialize_posts([post], db)[0]
 
 
 @router.get("/debug_posts")

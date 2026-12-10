@@ -40,6 +40,7 @@ class YouTubeConnector(BaseConnector):
         state: str,
         code_challenge: str | None = None,
         redirect_uri: str | None = None,
+        mode: str | None = None,
     ) -> str:
         cfg = get_platform_config("youtube")
         params = {
@@ -48,7 +49,7 @@ class YouTubeConnector(BaseConnector):
             "response_type": "code",
             "scope": SCOPES,
             "access_type": "offline",   # get a refresh token
-            "prompt": "consent",
+            "prompt": "select_account consent",
             "state": state,
         }
         return f"{AUTH}?{urlencode(params)}"
@@ -99,13 +100,15 @@ class YouTubeConnector(BaseConnector):
             items = r.json().get("items", [])
         if not items:
             return []
-        ch = items[0]
-        sn = ch["snippet"]
-        return [RemoteAccount(
-            external_id=ch["id"],
-            display_name=sn.get("title", "YouTube channel"),
-            avatar_url=sn.get("thumbnails", {}).get("default", {}).get("url", ""),
-        )]
+        out: list[RemoteAccount] = []
+        for ch in items:
+            sn = ch.get("snippet", {})
+            out.append(RemoteAccount(
+                external_id=ch["id"],
+                display_name=sn.get("title", "YouTube channel"),
+                avatar_url=sn.get("thumbnails", {}).get("default", {}).get("url", ""),
+            ))
+        return out
 
     @retry(stop=stop_after_attempt(2), wait=wait_exponential(min=2, max=10))
     def publish(self, access_token, external_id, body, media, link) -> str:

@@ -43,6 +43,7 @@ class InstagramConnector(BaseConnector):
         state: str,
         code_challenge: str | None = None,
         redirect_uri: str | None = None,
+        mode: str | None = None,
     ) -> str:
         client_id, _, default_redirect_uri = _get_ig_creds()
         params = {
@@ -54,6 +55,8 @@ class InstagramConnector(BaseConnector):
                 "pages_show_list,pages_read_engagement,business_management"
             ),
         }
+        if mode in ("rerequest", "reauthenticate"):
+            params["auth_type"] = mode
         return "https://www.facebook.com/v21.0/dialog/oauth?" + urlencode(params)
 
     def exchange_code(
@@ -79,28 +82,36 @@ class InstagramConnector(BaseConnector):
 
     def fetch_accounts(self, token: TokenBundle) -> list[RemoteAccount]:
         out: list[RemoteAccount] = []
+        next_url: str | None = f"{GRAPH}/me/accounts"
+        params: dict | None = {
+            "access_token": token.access_token,
+            "fields": "id,name,access_token,instagram_business_account",
+            "limit": 100,
+        }
         with httpx.Client(timeout=30) as c:
-            pages = c.get(f"{GRAPH}/me/accounts", params={
-                "access_token": token.access_token,
-                "fields": "id,name,access_token,instagram_business_account",
-            }).json().get("data", [])
-
-            for p in pages:
-                iga = p.get("instagram_business_account")
-                if not iga:
-                    continue
-                ig_id = iga["id"]
-                page_token = p.get("access_token", "")
-                detail = c.get(f"{GRAPH}/{ig_id}", params={
-                    "access_token": page_token,
-                    "fields": "username,profile_picture_url",
-                }).json()
-                out.append(RemoteAccount(
-                    external_id=ig_id,
-                    display_name=detail.get("username", p.get("name", "")),
-                    avatar_url=detail.get("profile_picture_url", ""),
-                    extra={"page_access_token": page_token},
-                ))
+            while next_url:
+                r = c.get(next_url, params=params)
+                r.raise_for_status()
+                body = r.json()
+                for p in body.get("data", []):
+                    iga = p.get("instagram_business_account")
+                    if not iga:
+                        continue
+                    ig_id = iga["id"]
+                    page_token = p.get("access_token", "")
+                    detail_r = c.get(f"{GRAPH}/{ig_id}", params={
+                        "access_token": page_token,
+                        "fields": "username,profile_picture_url",
+                    })
+                    detail = detail_r.json() if detail_r.status_code == 200 else {}
+                    out.append(RemoteAccount(
+                        external_id=ig_id,
+                        display_name=detail.get("username", p.get("name", "")),
+                        avatar_url=detail.get("profile_picture_url", ""),
+                        extra={"page_access_token": page_token},
+                    ))
+                next_url = body.get("paging", {}).get("next")
+                params = None
         return out
 
     def publish(self, access_token, external_id, body, media, link) -> str:

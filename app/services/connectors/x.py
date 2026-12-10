@@ -41,6 +41,7 @@ class XConnector(BaseConnector):
         state: str,
         code_challenge: str | None = None,
         redirect_uri: str | None = None,
+        mode: str | None = None,
     ) -> str:
         cfg = get_platform_config("x")
         params = {

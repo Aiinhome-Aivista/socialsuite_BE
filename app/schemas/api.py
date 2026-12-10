@@ -61,6 +61,26 @@ class TargetIn(BaseModel):
     platform: str
 
 
+class PostTargetOut(BaseModel):
+    id: int
+    social_account_id: int
+    platform: str
+    account_name: str = ""
+    status: str
+    external_post_id: str | None = None
+    error: str | None = None
+    published_at: datetime | None = None
+
+    @pydantic.field_serializer("published_at", when_used="json")
+    def serialize_target_dt(self, dt: datetime | None) -> str | None:
+        if dt:
+            if dt.tzinfo is None:
+                from datetime import timezone
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.isoformat()
+        return None
+
+
 class PostIn(BaseModel):
     org_id: int
     body: str = ""
@@ -73,9 +93,12 @@ class PostIn(BaseModel):
 class PostOut(BaseModel):
     id: int
     body: str
+    media: list[dict] = []
+    link: str | None = None
     status: str
     scheduled_at: datetime | None
     created_at: datetime
+    targets: list[PostTargetOut] = []
 
     class Config:
         from_attributes = True
@@ -91,12 +114,34 @@ class PostOut(BaseModel):
 
 
 # ---- Connectors ----
+class ManualConnectorIn(BaseModel):
+    org_id: int
+    display_name: str
+    external_id: str
+    access_token: str
+    refresh_token: str | None = None
+    account_email: str | None = None
+    label: str | None = None
+    avatar_url: str = ""
+    verify: bool = True
+
+
+class ConnectorUpdateIn(BaseModel):
+    display_name: str | None = None
+    account_email: str | None = None
+    label: str | None = None
+
+
 class ConnectorOut(BaseModel):
     id: int
     platform: str
+    external_id: str = ""
     display_name: str
     avatar_url: str
     status: str
+    account_email: str = ""
+    label: str = ""
+    auth_type: str = "oauth"
 
     class Config:
         from_attributes = True
